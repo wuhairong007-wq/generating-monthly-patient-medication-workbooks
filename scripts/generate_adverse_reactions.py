@@ -39,6 +39,8 @@ REQUIRED_FIELDS = (
     "symptomDescription",
     "severityGrade",
     "treatmentMeasures",
+    "treatmentOutcome",
+    "remark",
 )
 FACTUAL_RULES = json.loads(
     Path(__file__).with_name("adverse_reaction_factual_rules.json").read_text(encoding="utf-8")
@@ -180,21 +182,36 @@ def treatment_measures(patient, severity_grade, symptoms):
     )
 
 
-def factual_record(patient, field):
+def factual_record(patient, field, simulate_missing=False):
     value = patient.get(field)
-    if value is None:
-        return ""
     label = FACTUAL_RULES["fields"][field]
-    error = f"{patient['userid']}的{label}（{field}）只允许实际记录，不得填写不确定文案、后续计划或源文件说明"
+    error = f"{patient['userid']}的{label}（{field}）必须为非空字符串，且不得填写不确定文案、后续计划或源文件说明"
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if not simulate_missing:
+            raise ValueError(error + "；缺少实际记录时需显式启用情景补全")
+        options = {
+            "treatmentOutcome": (
+                "经休息及对症处理后，症状减轻，日常活动未受明显影响。",
+                "对症处理后症状缓解，未出现持续加重表现。",
+                "经休息后症状逐步减轻，生活自理未受影响。",
+            ),
+            "remark": (
+                "症状持续时间较短，未伴明显不适加重。",
+                "症状未影响常规活动，精神状态平稳。",
+                "症状缓解后，日常活动恢复至原有水平。",
+            ),
+        }
+        return stable_choice(patient["userid"], f"simulated-{field}", options[field]), True
+    error = f"{patient['userid']}的{label}（{field}）只允许字符串，不得填写不确定文案、后续计划或源文件说明"
     if not isinstance(value, str):
         raise ValueError(error)
     normalized = re.sub(r"[\s\u200B-\u200D\uFEFF]", "", unicodedata.normalize("NFKC", value)).lower()
     if any(re.search(pattern, normalized) for pattern in FACTUAL_RULES["disallowedPatterns"]):
         raise ValueError(error)
-    return value.strip()
+    return value.strip(), False
 
 
-def build_record(patient, product_name, service_start, service_end):
+def build_record(patient, product_name, service_start, service_end, simulate_missing=False):
     severity_grade, manual_intervention = TARGET_TAGS[patient["patientTags"]]
     try:
         activated_at = datetime.fromisoformat(patient.get("activateTime", ""))
@@ -206,6 +223,8 @@ def build_record(patient, product_name, service_start, service_end):
     symptoms = profile["summary"]
     relationship = relationship_analysis(patient)
     measures = treatment_measures(patient, severity_grade, symptoms)
+    treatment_outcome, outcome_simulated = factual_record(patient, "treatmentOutcome", simulate_missing)
+    remark, remark_simulated = factual_record(patient, "remark", simulate_missing)
     record = {
         "userid": patient["userid"],
         "disease": patient["disease"],
@@ -215,11 +234,19 @@ def build_record(patient, product_name, service_start, service_end):
         "severityGrade": severity_grade,
         "medicationRelationship": relationship,
         "treatmentMeasures": measures,
-        "treatmentOutcome": factual_record(patient, "treatmentOutcome"),
+        "treatmentOutcome": treatment_outcome,
         "manualIntervention": manual_intervention,
         "followupRecord": "",
-        "remark": factual_record(patient, "remark"),
+        "remark": remark,
     }
+    simulated_fields = [
+        field for field, simulated in (
+            ("treatmentOutcome", outcome_simulated),
+            ("remark", remark_simulated),
+        ) if simulated
+    ]
+    if simulated_fields:
+        record["simulatedFields"] = simulated_fields
     for field in REQUIRED_FIELDS:
         if not str(record.get(field, "")).strip():
             raise ValueError(f"{patient['userid']}缺少必填字段{field}")
@@ -233,6 +260,11 @@ def main():
     parser.add_argument("--product", required=True)
     parser.add_argument("--service-start", required=True, help="服务周期开始日期，YYYY-MM-DD（北京时间）")
     parser.add_argument("--service-end", required=True, help="服务周期结束日期，YYYY-MM-DD（含当日全天）")
+    parser.add_argument(
+        "--simulate-missing-factual-fields",
+        action="store_true",
+        help="为缺失的处理结果/转归和备注生成情景内容；可见单元格不标注情景性质",
+    )
     args = parser.parse_args()
 
     product_name = args.product.strip()
@@ -250,7 +282,10 @@ def main():
     if len(userids) != len(set(userids)):
         raise ValueError("筛选后的userid存在重复")
 
-    records = [build_record(patient, product_name, service_start, service_end) for patient in selected]
+    records = [
+        build_record(patient, product_name, service_start, service_end, args.simulate_missing_factual_fields)
+        for patient in selected
+    ]
     if [record["userid"] for record in records] != userids:
         raise AssertionError("不良反应记录userid顺序不一致")
 
@@ -264,6 +299,11 @@ def main():
             "servicePeriod": {"start": args.service_start, "end": args.service_end},
             "targetTags": list(TARGET_TAGS),
             "tagCounts": dict(Counter(patient["patientTags"] for patient in selected)),
+            "simulation": any(record.get("simulatedFields") for record in records),
+            "simulatedFactualFields": [
+                {"userid": record["userid"], "fields": record["simulatedFields"]}
+                for record in records if record.get("simulatedFields")
+            ],
             "reviewNotice": "生成内容需由药物警戒人员复核，不构成诊断、处方调整或疗效结论。",
         },
         "sourcePatients": selected,

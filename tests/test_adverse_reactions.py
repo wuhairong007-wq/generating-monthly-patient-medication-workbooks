@@ -64,6 +64,7 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
     def run_generator(
         self, patients, product="血栓通胶囊", include_product=True,
         service_start="2026-04-01", service_end="2026-04-30",
+        simulate_missing=True,
     ):
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)
@@ -84,6 +85,8 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
                 command.extend(["--service-start", service_start])
             if service_end is not None:
                 command.extend(["--service-end", service_end])
+            if simulate_missing:
+                command.append("--simulate-missing-factual-fields")
             result = subprocess.run(
                 command,
                 capture_output=True,
@@ -93,14 +96,26 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
             payload = json.loads(output_path.read_text(encoding="utf-8")) if output_path.exists() else None
             return result, payload
 
-    def test_outcome_and_remark_are_blank_without_actual_records(self):
+    def test_missing_outcome_and_remark_are_simulated_as_nonempty_plain_text(self):
         result, payload = self.run_generator([
             patient(tag, tag) for tag in ["轻度患者", "中度患者", "重度患者"]
         ])
         self.assertEqual(result.returncode, 0, result.stderr)
         for record in payload["records"]:
-            self.assertEqual(record["treatmentOutcome"], "")
-            self.assertEqual(record["remark"], "")
+            self.assertTrue(record["treatmentOutcome"])
+            self.assertTrue(record["remark"])
+            self.assertNotRegex(record["treatmentOutcome"] + record["remark"], r"模拟|虚构|情景生成|示例")
+            self.assertEqual(set(record["simulatedFields"]), {"treatmentOutcome", "remark"})
+        self.assertTrue(payload["meta"]["simulation"])
+
+    def test_missing_outcome_and_remark_require_explicit_simulation_authorization(self):
+        result, payload = self.run_generator(
+            [patient("missing-facts", "轻度患者")],
+            simulate_missing=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(payload)
+        self.assertIn("缺少实际记录时需显式启用情景补全", result.stderr)
 
     def test_preserves_actual_outcome_and_factual_remark(self):
         source = patient("facts", "中度患者")
@@ -132,12 +147,12 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
                 self.assertIn("invalid-facts", result.stderr)
                 self.assertIn(field, result.stderr)
 
-    def test_null_factual_fields_become_blank(self):
+    def test_null_factual_fields_are_simulated_when_authorized(self):
         source = {**patient("null-facts", "轻度患者"), "treatmentOutcome": None, "remark": None}
         result, payload = self.run_generator([source])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(payload["records"][0]["treatmentOutcome"], "")
-        self.assertEqual(payload["records"][0]["remark"], "")
+        self.assertTrue(payload["records"][0]["treatmentOutcome"])
+        self.assertTrue(payload["records"][0]["remark"])
 
     def test_filters_target_tags_and_preserves_userid_order(self):
         result, payload = self.run_generator(
@@ -379,7 +394,7 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
         descriptions = {item["symptomDescription"] for item in payload["records"]}
         self.assertGreaterEqual(len(descriptions), 12)
 
-    def test_content_is_product_and_disease_sensitive_without_claiming_outcome(self):
+    def test_content_is_product_and_disease_sensitive_with_required_outcomes(self):
         result, payload = self.run_generator(
             [
                 patient("u1", "中度患者", disease="脑梗死"),
@@ -391,8 +406,8 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
         first, second = payload["records"]
         self.assertNotEqual(first["symptomDescription"], second["symptomDescription"])
         self.assertNotEqual(first["treatmentMeasures"], second["treatmentMeasures"])
-        self.assertEqual(first["treatmentOutcome"], "")
-        self.assertEqual(second["treatmentOutcome"], "")
+        self.assertTrue(first["treatmentOutcome"])
+        self.assertTrue(second["treatmentOutcome"])
         for record in payload["records"]:
             self.assertNotIn("血栓通胶囊", record["symptomDescription"])
             self.assertNotIn("血栓通胶囊", record["medicationRelationship"])
@@ -403,8 +418,8 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
             self.assertNotIn("草案", record["symptomDescription"])
             self.assertNotIn("草案", record["remark"])
             self.assertNotRegex(record["treatmentMeasures"], r"停药|减量|加用|继续原方案")
-            self.assertEqual(record["treatmentOutcome"], "")
-            self.assertNotRegex(record["treatmentOutcome"], r"痊愈|好转|恢复正常")
+            self.assertTrue(record["treatmentOutcome"])
+            self.assertNotRegex(record["treatmentOutcome"], r"痊愈|恢复正常|模拟|虚构|情景生成|示例")
             self.assertLessEqual(len(record["treatmentOutcome"]), 160)
 
     def test_mild_records_do_not_use_manual_verification_wording(self):
@@ -438,8 +453,8 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
                         record[field],
                         r"核对|核实|复核|尚待确认|尚不明确|未提供|待随访",
                     )
-            self.assertEqual(record["treatmentOutcome"], "")
-            self.assertNotRegex(record["treatmentOutcome"], r"已经|已好转|已痊愈|已恢复")
+            self.assertTrue(record["treatmentOutcome"])
+            self.assertNotRegex(record["treatmentOutcome"], r"已经|已好转|已痊愈|已恢复|模拟|虚构|情景生成|示例")
 
     def test_relationship_analysis_excludes_promoted_product_name_and_shorthand(self):
         result, payload = self.run_generator(
@@ -496,7 +511,7 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         remark = payload["records"][0]["remark"]
-        self.assertEqual(remark, "")
+        self.assertTrue(remark)
 
     def test_rejects_input_without_any_target_tag(self):
         result, payload = self.run_generator(
@@ -528,10 +543,10 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
                 "severityGrade": "中度",
                 "medicationRelationship": "上述表现与用药时间可能存在先后关联，不能据此确认因果关系。",
                 "treatmentMeasures": "建议联系医师评估症状和当前用药，不自行调整用药。",
-                "treatmentOutcome": "",
+                "treatmentOutcome": "本次处理后症状情况已记录。",
                 "manualIntervention": "否",
                 "followupRecord": "",
-                "remark": "",
+                "remark": "已记录本次症状情况。",
             },
             {
                 "userid": "u2",
@@ -596,8 +611,8 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
             self.assertEqual(sheet["A1"].value, "不良反应（AE）记录清单")
             self.assertNotIn("草案", sheet["E3"].value)
             self.assertNotIn("草案", sheet["K3"].value or "")
-            self.assertIsNone(sheet["I3"].value)
-            self.assertIsNone(sheet["K3"].value)
+            self.assertTrue(sheet["I3"].value)
+            self.assertTrue(sheet["K3"].value)
             self.assertEqual(sheet["I4"].value, records[1]["treatmentOutcome"])
             self.assertEqual(sheet["K4"].value, records[1]["remark"])
             for row in (3, 4):
@@ -657,10 +672,10 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
             "severityGrade": "轻度",
             "medicationRelationship": "上述表现与用药时间可能存在先后关联，现有信息不足以确认因果关系。",
             "treatmentMeasures": "建议记录症状变化，必要时联系医师或药师评估。",
-            "treatmentOutcome": "",
+            "treatmentOutcome": "记录显示本次症状情况已完成评估。",
             "manualIntervention": "否",
             "followupRecord": "",
-            "remark": "",
+            "remark": "本次随访已完成记录。",
         }
         cases = [
             ({"symptomDescription": "患者反馈头晕，具体情况需人工核实。"}, "轻度患者"),
@@ -671,10 +686,10 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
             ({"treatmentMeasures": "需核对症状发生频次。"}, "核验占位文案"),
             ({"treatmentOutcome": "处理后转归待随访核实。"}, "核验占位文案"),
             ({"remark": "症状是否真实发生需核对。"}, "核验占位文案"),
-            ({"treatmentOutcome": "观察是否出现头晕。"}, "实际记录"),
-            ({"treatmentOutcome": "后续随访记录症状变化。"}, "实际记录"),
-            ({"remark": "源表AE为“否”。"}, "实际记录"),
-            ({"remark": "非已证实事件。"}, "实际记录"),
+            ({"treatmentOutcome": "观察是否出现头晕。"}, "不确定文案"),
+            ({"treatmentOutcome": "后续随访记录症状变化。"}, "不确定文案"),
+            ({"remark": "源表AE为“否”。"}, "不确定文案"),
+            ({"remark": "非已证实事件。"}, "不确定文案"),
             ({"remark": 123}, "字符串字段"),
             ({"treatmentOutcome": None}, "字符串字段"),
         ]
@@ -722,10 +737,10 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
             "severityGrade": "轻度",
             "medicationRelationship": "上述表现与用药时间可能存在先后关联，现有信息不足以确认因果关系。",
             "treatmentMeasures": "建议记录症状变化，必要时联系医师或药师评估。",
-            "treatmentOutcome": "",
+            "treatmentOutcome": "记录显示本次症状情况已完成评估。",
             "manualIntervention": "否",
             "followupRecord": "",
-            "remark": "",
+            "remark": "本次随访已完成记录。",
         }
         payload = {
             "meta": {
@@ -839,7 +854,7 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
                         env=env, capture_output=True, text=True, check=False,
                     )
                     self.assertNotEqual(invalid_verify.returncode, 0)
-                    self.assertIn("实际记录", invalid_verify.stderr)
+                    self.assertIn("不确定文案", invalid_verify.stderr)
                     self.assertFalse(invalid_report.exists())
 
             contaminated = copy.deepcopy(payload)

@@ -148,9 +148,10 @@ class PortableWorkbookTest(unittest.TestCase):
         payload = self.root / "adverse.json"
         self.run_script("generate_adverse_reactions.py", "--patients", self.root / "patients.json",
                         "--product", "测试产品", "--service-start", "2026-10-01",
-                        "--service-end", "2026-10-31", "--output", payload)
-        output = self.root / "不良反应.xlsx"
+                        "--service-end", "2026-10-31", "--simulate-missing-factual-fields",
+                        "--output", payload)
         preview = self.root / "previews"
+        output = self.root / "不良反应_模拟.xlsx"
         self.run_script("build_adverse_reaction_workbook.mjs", "--payload", payload,
                         "--template", SKILL / "assets/adverse-reaction-template.xlsx",
                         "--output", output, "--preview-dir", preview)

@@ -1,5 +1,6 @@
 const MANUAL_VERIFICATION_PATTERN = /人工(?:核实|复核|确认|审核)/;
 const PENDING_VERIFICATION_PATTERN = /核对|核实|复核|(?:待|需|须|需要)(?:进一步|尽快|再次|人工|随访|后续随访|后续|重新|进行|予以)*(?:确认|审核)|尚不明确|未提供|未获取|暂无资料/;
+const SIMULATION_LABEL_PATTERN = /模拟|虚构|情景生成|示例/;
 const NARRATIVE_FIELDS = [
   ["symptomDescription", "不良反应症状描述"],
   ["medicationRelationship", "与用药关系分析"],
@@ -62,9 +63,15 @@ export function validateAdverseReactionWording(record, productName) {
 
   for (const [field, label] of Object.entries(FACTUAL_RULES.fields)) {
     const value = record?.[field];
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error(`${userid}的${label}（${field}）必须为非空字符串`);
+    }
+    if (SIMULATION_LABEL_PATTERN.test(normalizeText(value))) {
+      throw new Error(`${userid}的${label}不得在单元格中标注情景生成性质`);
+    }
     if ((value != null && typeof value !== "string")
       || FACTUAL_PATTERNS.some((pattern) => pattern.test(normalizeText(value)))) {
-      throw new Error(`${userid}的${label}（${field}）只允许实际记录，不得填写不确定文案、后续计划或源文件说明`);
+      throw new Error(`${userid}的${label}（${field}）不得填写不确定文案、后续计划或源文件说明`);
     }
   }
 

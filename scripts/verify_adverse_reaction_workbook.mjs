@@ -116,6 +116,7 @@ const records = payload.records ?? [];
 const sourcePatients = payload.sourcePatients ?? [];
 const productName = String(payload.meta?.productName ?? "").trim();
 const servicePeriod = parseServicePeriod(payload.meta?.servicePeriod);
+assert(!payload.meta?.simulation || path.basename(workbookPath).includes("模拟"), "含情景补全内容的文件名必须标记“模拟”");
 const expectedUserids = records.map((record) => record.userid);
 const patientByUserid = new Map(sourcePatients.map((patient) => [patient.userid, patient]));
 
@@ -123,6 +124,10 @@ const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(workbookPa
 const sheet = workbook.worksheets.getItemAt(0);
 const values = sheet.getUsedRange(true).values;
 assert(productName, "产品名称不能为空");
+assert(
+  !values.flat().some((value) => typeof value === "string" && /模拟|虚构|情景生成|示例/.test(value)),
+  "工作簿单元格不得标注情景生成性质",
+);
 assert(String(values[0]?.[0] ?? "") === "不良反应（AE）记录清单", "不良反应清单标题不符合要求");
 assert(values.length === records.length + 2, `不良反应清单行数错误：${values.length}`);
 const headers = values[1].map((value) => String(value ?? "").trim());
@@ -197,6 +202,7 @@ const report = {
   mildNarrativesExcludeManualVerificationWording: true,
   medicationRelationshipsExcludePromotedProduct: true,
   narrativesExcludePendingVerificationWording: true,
+  simulatedContentMarkedInFilename: payload.meta?.simulation ? path.basename(workbookPath).includes("模拟") : null,
   noDraftPrefixes: true,
   tableObjects: sheet.tables.items.length,
   formulaErrors: "matched 0 entries",

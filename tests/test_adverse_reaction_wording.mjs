@@ -13,6 +13,8 @@ function record(overrides = {}) {
     symptomDescription: "患者反馈出现短暂头晕，建议记录持续时间。",
     medicationRelationship: "上述表现与用药时间可能存在先后关联，现有信息不足以确认因果关系。",
     treatmentMeasures: "建议记录症状变化，必要时联系医师或药师评估。",
+    treatmentOutcome: "休息后症状减轻，日常活动未受明显影响。",
+    remark: "症状持续时间较短，未伴明显不适加重。",
     ...overrides,
   };
 }
@@ -82,7 +84,7 @@ test("转归和备注拒绝不确定文案、计划和源文件说明", () => {
       ]) {
         assert.throws(
           () => validateAdverseReactionWording(record({ severityGrade, [field]: value }), "血栓通胶囊"),
-          /实际记录/,
+          /不确定文案、后续计划或源文件说明/,
           `${severityGrade} ${field}: ${value}`,
         );
       }
@@ -90,12 +92,26 @@ test("转归和备注拒绝不确定文案、计划和源文件说明", () => {
   }
 });
 
-test("转归和备注接受空值及实际记录，保留已记录的阴性结果", () => {
-  for (const treatmentOutcome of ["", "休息后头晕减轻，复访时未再出现。", "处理后症状未缓解。", "后续随访时未再出现头晕。"]) {
+test("转归和备注接受实际记录，保留已记录的阴性结果", () => {
+  for (const treatmentOutcome of ["休息后头晕减轻，复访时未再出现。", "处理后症状未缓解。", "后续随访时未再出现头晕。"]) {
     assert.doesNotThrow(() => validateAdverseReactionWording(record({
       treatmentOutcome,
       remark: treatmentOutcome ? "患者已完成电话随访。" : "",
     }), "血栓通胶囊"));
+  }
+});
+
+test("转归和备注必须非空且不能在单元格标注模拟性质", () => {
+  for (const [field, value] of [
+    ["treatmentOutcome", ""],
+    ["remark", "  "],
+    ["treatmentOutcome", "情景模拟：休息后症状减轻。"],
+    ["remark", "虚构示例内容。"],
+  ]) {
+    assert.throws(
+      () => validateAdverseReactionWording(record({ [field]: value }), "血栓通胶囊"),
+      /非空字符串|标注情景生成性质/,
+    );
   }
 });
 

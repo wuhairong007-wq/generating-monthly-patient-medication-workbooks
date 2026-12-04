@@ -155,6 +155,7 @@ const servicePeriod = parseServicePeriod(payload.meta?.servicePeriod);
 
 assert(records.length > 0, "不良反应记录为空");
 assert(productName, "产品名称不能为空");
+assert(!payload.meta?.simulation || path.basename(outputPath).includes("模拟"), "含情景补全内容的文件名必须标记“模拟”");
 assert(records.length === sourcePatients.length, "记录数量与筛选患者数量不一致");
 assert(payload.meta?.targetPatientCount === records.length, "记录数量与元数据不一致");
 const expectedUserids = sourcePatients.map((patient) => patient.userid);
@@ -165,12 +166,9 @@ assert(JSON.stringify(recordUserids) === JSON.stringify(expectedUserids), "记�
 const patientByUserid = new Map(sourcePatients.map((patient) => [patient.userid, patient]));
 for (const record of records) {
   for (const field of REQUIRED_FIELDS) {
-    if (field === "treatmentOutcome" || field === "remark") {
-      assert(typeof record[field] === "string", `${record.userid}缺少字符串字段${field}`);
-    } else {
-      assert(String(record[field] ?? "").trim(), `${record.userid}缺少必填字段${field}`);
-    }
+    assert(typeof record[field] === "string" && record[field].trim(), `${record.userid}缺少非空字符串字段${field}`);
   }
+  assert(!JSON.stringify(record).match(/模拟|虚构|情景生成|示例/), `${record.userid}可见文案不得标注情景生成性质`);
   assert(!String(record.symptomDescription).includes(productName), `${record.userid}症状描述不得包含当前产品名称`);
   validateAdverseReactionWording(record, productName);
   assert(!String(record.symptomDescription).includes("结构化草案："), `${record.userid}症状描述包含旧草案前缀`);
