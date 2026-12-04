@@ -70,6 +70,35 @@ test("中性关系分析通过校验", () => {
   assert.doesNotThrow(() => validateAdverseReactionWording(record(), "注射用胰蛋白酶"));
 });
 
+test("转归和备注拒绝不确定文案、计划和源文件说明", () => {
+  for (const severityGrade of ["轻度", "中度", "重度"]) {
+    for (const field of ["treatmentOutcome", "remark"]) {
+      for (const value of [
+        "是否出现头晕。", "症状可能好转。", "有无恶心需要观察。",
+        "后续随访记录症状变化。", "建议继续观察。",
+        "源表ＡＥ为“否”。", "原始 Excel 中的记录。", "依据文件生成。",
+        "非已证实事件。", "事件尚未证实。", "未能确定是否好转。",
+        "事件未经确认。", "预计症状好转。", "ＡＥ标记：否。",
+      ]) {
+        assert.throws(
+          () => validateAdverseReactionWording(record({ severityGrade, [field]: value }), "血栓通胶囊"),
+          /实际记录/,
+          `${severityGrade} ${field}: ${value}`,
+        );
+      }
+    }
+  }
+});
+
+test("转归和备注接受空值及实际记录，保留已记录的阴性结果", () => {
+  for (const treatmentOutcome of ["", "休息后头晕减轻，复访时未再出现。", "处理后症状未缓解。", "后续随访时未再出现头晕。"]) {
+    assert.doesNotThrow(() => validateAdverseReactionWording(record({
+      treatmentOutcome,
+      remark: treatmentOutcome ? "患者已完成电话随访。" : "",
+    }), "血栓通胶囊"));
+  }
+});
+
 test("全部严重程度和可见文案字段拒绝待核对等核验占位语", () => {
   for (const severityGrade of ["轻度", "中度", "重度"]) {
     for (const field of [
@@ -91,12 +120,12 @@ test("全部严重程度和可见文案字段拒绝待核对等核验占位语",
   }
 });
 
-test("直接观察和后续随访安排不伪造转归并保留因果审慎判断", () => {
+test("措施保留随访安排而转归和备注只写实际记录，关系分析保留因果审慎判断", () => {
   assert.doesNotThrow(() => validateAdverseReactionWording(record({
     symptomDescription: "症状观察重点为头晕及伴随乏力，记录发生频次和持续时间。",
     medicationRelationship: "上述表现与用药时间可能存在先后关联，不能据此确认因果关系。",
     treatmentMeasures: "记录症状变化；持续或加重时联系医师或药师评估。",
-    treatmentOutcome: "后续随访记录头晕、乏力的变化和处理后转归。",
-    remark: "轻度分级依据患者标签，不构成诊断或处方调整结论。",
+    treatmentOutcome: "休息后头晕减轻，复访时未再出现。",
+    remark: "患者已完成本次电话随访。",
   }), "血栓通胶囊"));
 });

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+import unicodedata
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -38,8 +39,9 @@ REQUIRED_FIELDS = (
     "symptomDescription",
     "severityGrade",
     "treatmentMeasures",
-    "treatmentOutcome",
-    "remark",
+)
+FACTUAL_RULES = json.loads(
+    Path(__file__).with_name("adverse_reaction_factual_rules.json").read_text(encoding="utf-8")
 )
 
 
@@ -178,24 +180,18 @@ def treatment_measures(patient, severity_grade, symptoms):
     )
 
 
-def treatment_outcome(severity_grade, symptoms, measures):
-    measures_summary = "症状观察、监测及必要时联系医师或药师"
-    if severity_grade == "中度":
-        measures_summary = "症状评估、监测及联系医师或药师"
-    elif "及时就医" in measures:
-        measures_summary = "人工干预、危险信号监测及必要时及时就医"
-    return (
-        f"后续随访记录{symptoms}的变化、与用药时间的关系、"
-        f"{measures_summary}等建议的执行情况及处理后转归。"
-    )
-
-
-def remark(patient, severity_grade, product_name):
-    return (
-        f"患者为{patient['gender']}，{patient['age']}岁，疾病为{patient['disease']}，"
-        f"既往过敏史为{patient['allergyHistory']}，涉及产品为{product_name}，严重程度建议为{severity_grade}。"
-        "关注症状变化及其与现有用药的时间顺序；以上信息不构成诊断、处方调整或疗效结论。"
-    )
+def factual_record(patient, field):
+    value = patient.get(field)
+    if value is None:
+        return ""
+    label = FACTUAL_RULES["fields"][field]
+    error = f"{patient['userid']}的{label}（{field}）只允许实际记录，不得填写不确定文案、后续计划或源文件说明"
+    if not isinstance(value, str):
+        raise ValueError(error)
+    normalized = re.sub(r"[\s\u200B-\u200D\uFEFF]", "", unicodedata.normalize("NFKC", value)).lower()
+    if any(re.search(pattern, normalized) for pattern in FACTUAL_RULES["disallowedPatterns"]):
+        raise ValueError(error)
+    return value.strip()
 
 
 def build_record(patient, product_name, service_start, service_end):
@@ -219,10 +215,10 @@ def build_record(patient, product_name, service_start, service_end):
         "severityGrade": severity_grade,
         "medicationRelationship": relationship,
         "treatmentMeasures": measures,
-        "treatmentOutcome": treatment_outcome(severity_grade, symptoms, measures),
+        "treatmentOutcome": factual_record(patient, "treatmentOutcome"),
         "manualIntervention": manual_intervention,
         "followupRecord": "",
-        "remark": remark(patient, severity_grade, product_name),
+        "remark": factual_record(patient, "remark"),
     }
     for field in REQUIRED_FIELDS:
         if not str(record.get(field, "")).strip():

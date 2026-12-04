@@ -93,6 +93,52 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
             payload = json.loads(output_path.read_text(encoding="utf-8")) if output_path.exists() else None
             return result, payload
 
+    def test_outcome_and_remark_are_blank_without_actual_records(self):
+        result, payload = self.run_generator([
+            patient(tag, tag) for tag in ["轻度患者", "中度患者", "重度患者"]
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for record in payload["records"]:
+            self.assertEqual(record["treatmentOutcome"], "")
+            self.assertEqual(record["remark"], "")
+
+    def test_preserves_actual_outcome_and_factual_remark(self):
+        source = patient("facts", "中度患者")
+        source.update(
+            treatmentOutcome="休息后头晕减轻，复访时未再出现。",
+            remark="患者已完成本次电话随访。",
+        )
+        result, payload = self.run_generator([source])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for field in ("treatmentOutcome", "remark"):
+            self.assertEqual(payload["records"][0][field], source[field])
+
+    def test_rejects_uncertainty_plans_and_source_descriptions_in_factual_fields(self):
+        for field, value in [
+            ("treatmentOutcome", "观察是否出现头晕。"),
+            ("treatmentOutcome", "后续随访记录症状变化。"),
+            ("treatmentOutcome", "症状可能好转。"),
+            ("remark", "源表AE为“否”。"),
+            ("remark", "原始Excel未记录本次事件。"),
+            ("remark", "非已证实事件。"),
+            ("remark", "是否出现不良反应尚未明确。"),
+            ("remark", {"text": "患者已完成随访"}),
+        ]:
+            with self.subTest(field=field, value=value):
+                source = {**patient("invalid-facts", "重度患者"), field: value}
+                result, payload = self.run_generator([source])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(payload)
+                self.assertIn("invalid-facts", result.stderr)
+                self.assertIn(field, result.stderr)
+
+    def test_null_factual_fields_become_blank(self):
+        source = {**patient("null-facts", "轻度患者"), "treatmentOutcome": None, "remark": None}
+        result, payload = self.run_generator([source])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(payload["records"][0]["treatmentOutcome"], "")
+        self.assertEqual(payload["records"][0]["remark"], "")
+
     def test_filters_target_tags_and_preserves_userid_order(self):
         result, payload = self.run_generator(
             [
@@ -276,7 +322,7 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
         )
         self.assertTrue(all(item["followupRecord"] == "" for item in payload["records"]))
 
-    def test_records_include_nonempty_required_structured_fields(self):
+    def test_records_include_required_structured_fields_and_optional_factual_strings(self):
         result, payload = self.run_generator([patient("u1", "中度患者")])
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -290,7 +336,8 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
         }
         record = payload["records"][0]
         self.assertTrue(required.issubset(record))
-        self.assertTrue(all(record[field] for field in required))
+        self.assertTrue(all(isinstance(record[field], str) for field in required))
+        self.assertTrue(all(record[field] for field in required - {"treatmentOutcome", "remark"}))
 
     def test_symptom_description_includes_disease_and_exact_age(self):
         patients = [
@@ -344,7 +391,8 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
         first, second = payload["records"]
         self.assertNotEqual(first["symptomDescription"], second["symptomDescription"])
         self.assertNotEqual(first["treatmentMeasures"], second["treatmentMeasures"])
-        self.assertNotEqual(first["treatmentOutcome"], second["treatmentOutcome"])
+        self.assertEqual(first["treatmentOutcome"], "")
+        self.assertEqual(second["treatmentOutcome"], "")
         for record in payload["records"]:
             self.assertNotIn("血栓通胶囊", record["symptomDescription"])
             self.assertNotIn("血栓通胶囊", record["medicationRelationship"])
@@ -355,7 +403,7 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
             self.assertNotIn("草案", record["symptomDescription"])
             self.assertNotIn("草案", record["remark"])
             self.assertNotRegex(record["treatmentMeasures"], r"停药|减量|加用|继续原方案")
-            self.assertIn("后续随访记录", record["treatmentOutcome"])
+            self.assertEqual(record["treatmentOutcome"], "")
             self.assertNotRegex(record["treatmentOutcome"], r"痊愈|好转|恢复正常")
             self.assertLessEqual(len(record["treatmentOutcome"]), 160)
 
@@ -390,7 +438,7 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
                         record[field],
                         r"核对|核实|复核|尚待确认|尚不明确|未提供|待随访",
                     )
-            self.assertIn("后续随访", record["treatmentOutcome"])
+            self.assertEqual(record["treatmentOutcome"], "")
             self.assertNotRegex(record["treatmentOutcome"], r"已经|已好转|已痊愈|已恢复")
 
     def test_relationship_analysis_excludes_promoted_product_name_and_shorthand(self):
@@ -432,7 +480,7 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
                 descriptions_by_product.append(descriptions)
         self.assertTrue(all(items == descriptions_by_product[0] for items in descriptions_by_product))
 
-    def test_notes_include_product_age_sex_disease_allergy_without_draft_prefix(self):
+    def test_notes_do_not_derive_facts_from_demographics_or_source_ae(self):
         result, payload = self.run_generator(
             [
                 patient(
@@ -448,9 +496,7 @@ class AdverseReactionGeneratorTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         remark = payload["records"][0]["remark"]
-        for expected in ["血栓通胶囊", "女", "72岁", "冠心病心绞痛", "青霉素过敏"]:
-            self.assertIn(expected, remark)
-        self.assertNotIn("草案", remark)
+        self.assertEqual(remark, "")
 
     def test_rejects_input_without_any_target_tag(self):
         result, payload = self.run_generator(
@@ -482,10 +528,10 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
                 "severityGrade": "中度",
                 "medicationRelationship": "上述表现与用药时间可能存在先后关联，不能据此确认因果关系。",
                 "treatmentMeasures": "建议联系医师评估症状和当前用药，不自行调整用药。",
-                "treatmentOutcome": "后续随访记录症状变化、建议执行情况及处理后转归。",
+                "treatmentOutcome": "",
                 "manualIntervention": "否",
                 "followupRecord": "",
-                "remark": "涉及血栓通胶囊的相关信息不构成诊断、处方调整或疗效结论。",
+                "remark": "",
             },
             {
                 "userid": "u2",
@@ -496,10 +542,10 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
                 "severityGrade": "重度",
                 "medicationRelationship": "上述表现与用药时间可能存在先后关联，不能据此确认因果关系。",
                 "treatmentMeasures": "建议尽快人工干预并联系医师评估当前用药，出现紧急情况及时就医，不自行调整用药。",
-                "treatmentOutcome": "后续随访记录症状变化、建议执行情况及处理后转归。",
+                "treatmentOutcome": "就诊处理后症状减轻。",
                 "manualIntervention": "是",
                 "followupRecord": "",
-                "remark": "涉及血栓通胶囊的相关信息不构成诊断、处方调整或疗效结论。",
+                "remark": "患者已完成本次电话随访。",
             },
         ]
         payload = {
@@ -549,7 +595,11 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
             sheet = rendered.worksheets[0]
             self.assertEqual(sheet["A1"].value, "不良反应（AE）记录清单")
             self.assertNotIn("草案", sheet["E3"].value)
-            self.assertNotIn("草案", sheet["K3"].value)
+            self.assertNotIn("草案", sheet["K3"].value or "")
+            self.assertIsNone(sheet["I3"].value)
+            self.assertIsNone(sheet["K3"].value)
+            self.assertEqual(sheet["I4"].value, records[1]["treatmentOutcome"])
+            self.assertEqual(sheet["K4"].value, records[1]["remark"])
             for row in (3, 4):
                 self.assertNotIn(payload["meta"]["productName"], sheet[f"E{row}"].value)
                 self.assertNotIn(payload["meta"]["productName"], sheet[f"G{row}"].value)
@@ -607,10 +657,10 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
             "severityGrade": "轻度",
             "medicationRelationship": "上述表现与用药时间可能存在先后关联，现有信息不足以确认因果关系。",
             "treatmentMeasures": "建议记录症状变化，必要时联系医师或药师评估。",
-            "treatmentOutcome": "后续随访记录症状变化、建议执行情况及处理后转归。",
+            "treatmentOutcome": "",
             "manualIntervention": "否",
             "followupRecord": "",
-            "remark": "涉及产品的相关信息不构成诊断、处方调整或疗效结论。",
+            "remark": "",
         }
         cases = [
             ({"symptomDescription": "患者反馈头晕，具体情况需人工核实。"}, "轻度患者"),
@@ -621,6 +671,12 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
             ({"treatmentMeasures": "需核对症状发生频次。"}, "核验占位文案"),
             ({"treatmentOutcome": "处理后转归待随访核实。"}, "核验占位文案"),
             ({"remark": "症状是否真实发生需核对。"}, "核验占位文案"),
+            ({"treatmentOutcome": "观察是否出现头晕。"}, "实际记录"),
+            ({"treatmentOutcome": "后续随访记录症状变化。"}, "实际记录"),
+            ({"remark": "源表AE为“否”。"}, "实际记录"),
+            ({"remark": "非已证实事件。"}, "实际记录"),
+            ({"remark": 123}, "字符串字段"),
+            ({"treatmentOutcome": None}, "字符串字段"),
         ]
 
         for mutation, expected_error in cases:
@@ -666,10 +722,10 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
             "severityGrade": "轻度",
             "medicationRelationship": "上述表现与用药时间可能存在先后关联，现有信息不足以确认因果关系。",
             "treatmentMeasures": "建议记录症状变化，必要时联系医师或药师评估。",
-            "treatmentOutcome": "后续随访记录症状变化、建议执行情况及处理后转归。",
+            "treatmentOutcome": "",
             "manualIntervention": "否",
             "followupRecord": "",
-            "remark": "相关信息不构成诊断、处方调整或疗效结论。",
+            "remark": "",
         }
         payload = {
             "meta": {
@@ -759,6 +815,32 @@ class AdverseReactionWorkbookTest(unittest.TestCase):
                     self.assertNotEqual(pending_verify.returncode, 0)
                     self.assertIn("核验占位文案", pending_verify.stderr)
                     self.assertFalse(pending_report.exists())
+
+            for field, column, value in [
+                ("treatmentOutcome", "I", "观察是否出现头晕。"),
+                ("treatmentOutcome", "I", "后续随访记录症状变化。"),
+                ("remark", "K", "源表AE为“否”。"),
+                ("remark", "K", "非已证实事件。"),
+            ]:
+                with self.subTest(factual_field=field, value=value):
+                    invalid_payload = copy.deepcopy(payload)
+                    invalid_payload["records"][0][field] = value
+                    invalid_path = temp / "invalid-facts.json"
+                    invalid_path.write_text(json.dumps(invalid_payload, ensure_ascii=False), encoding="utf-8")
+                    invalid_book_path = temp / "invalid-facts.xlsx"
+                    invalid_book = load_workbook(workbook_path)
+                    invalid_book.worksheets[0][f"{column}3"] = value
+                    invalid_book.save(invalid_book_path)
+                    invalid_book.close()
+                    invalid_report = temp / "invalid-facts-report.json"
+                    invalid_verify = subprocess.run(
+                        [NODE, str(VERIFIER), "--payload", str(invalid_path),
+                         "--workbook", str(invalid_book_path), "--report", str(invalid_report)],
+                        env=env, capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(invalid_verify.returncode, 0)
+                    self.assertIn("实际记录", invalid_verify.stderr)
+                    self.assertFalse(invalid_report.exists())
 
             contaminated = copy.deepcopy(payload)
             contaminated["records"][0]["symptomDescription"] += "涉及血栓通胶囊。"

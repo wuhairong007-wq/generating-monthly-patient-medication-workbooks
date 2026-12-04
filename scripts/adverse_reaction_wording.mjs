@@ -60,9 +60,21 @@ export function validateAdverseReactionWording(record, productName) {
     }
   }
 
+  for (const [field, label] of Object.entries(FACTUAL_RULES.fields)) {
+    const value = record?.[field];
+    if ((value != null && typeof value !== "string")
+      || FACTUAL_PATTERNS.some((pattern) => pattern.test(normalizeText(value)))) {
+      throw new Error(`${userid}的${label}（${field}）只允许实际记录，不得填写不确定文案、后续计划或源文件说明`);
+    }
+  }
+
   const relationship = normalizeText(record?.medicationRelationship);
   const matchedName = productNameCandidates(productName).find((candidate) => relationship.includes(candidate));
   if (matchedName || PRODUCT_REFERENCE_PATTERN.test(relationship)) {
     throw new Error(`${userid}的与用药关系分析不得包含推广产品正式名、商品名、简称、别名或产品回指文案`);
   }
 }
+import { readFileSync } from "node:fs";
+
+const FACTUAL_RULES = JSON.parse(readFileSync(new URL("./adverse_reaction_factual_rules.json", import.meta.url), "utf8"));
+const FACTUAL_PATTERNS = FACTUAL_RULES.disallowedPatterns.map((pattern) => new RegExp(pattern));

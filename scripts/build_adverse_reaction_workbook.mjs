@@ -164,7 +164,13 @@ assert(JSON.stringify(recordUserids) === JSON.stringify(expectedUserids), "记�
 
 const patientByUserid = new Map(sourcePatients.map((patient) => [patient.userid, patient]));
 for (const record of records) {
-  for (const field of REQUIRED_FIELDS) assert(String(record[field] ?? "").trim(), `${record.userid}缺少必填字段${field}`);
+  for (const field of REQUIRED_FIELDS) {
+    if (field === "treatmentOutcome" || field === "remark") {
+      assert(typeof record[field] === "string", `${record.userid}缺少字符串字段${field}`);
+    } else {
+      assert(String(record[field] ?? "").trim(), `${record.userid}缺少必填字段${field}`);
+    }
+  }
   assert(!String(record.symptomDescription).includes(productName), `${record.userid}症状描述不得包含当前产品名称`);
   validateAdverseReactionWording(record, productName);
   assert(!String(record.symptomDescription).includes("结构化草案："), `${record.userid}症状描述包含旧草案前缀`);

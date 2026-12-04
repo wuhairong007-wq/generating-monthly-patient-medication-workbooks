@@ -24,7 +24,7 @@ class SkillContractTest(unittest.TestCase):
 
     def test_skill_declares_semantic_version(self):
         frontmatter = self.skill.split("---", 2)[1]
-        self.assertIn('version: "1.24.2"', frontmatter)
+        self.assertIn('version: "1.24.3"', frontmatter)
 
     def test_summary_plan_omits_conditional_notes_without_changing_dosing(self):
         for document in (self.skill, self.contract, self.clinical_rules):
