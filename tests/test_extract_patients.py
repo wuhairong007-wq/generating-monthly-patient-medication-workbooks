@@ -29,6 +29,65 @@ def write_workbook(path, headers, rows):
 
 
 class ExtractPatientsTest(unittest.TestCase):
+    def test_optional_education_column_preserves_monthly_data_and_format(self):
+        sys.path.insert(0, str(SKILL_DIR / "scripts"))
+        from extract_patients import EXPECTED_HEADERS
+        original = [
+            [1, "00009", "测试患者", "2026-11-25 19:09:15", "男", 39,
+             "", "", "贾第虫病", "无", 1, 2, 3, 4, "服务概况", "否", "无", "轻度患者"],
+            [2, "u-second", "另一患者", "2026-11-26 09:35:35", "女", 46,
+             "", "", "肺脓肿", "青霉素过敏", 5, 6, 7, 8, "另一概况", "是", "中度", "中度患者"],
+        ]
+        for position in [None, 10, 18]:
+            with self.subTest(manufacturer_position=position):
+                headers = list(EXPECTED_HEADERS)
+                rows = [list(row) for row in original]
+                if position is not None:
+                    headers.insert(position, "关联厂家用药")
+                    for row, medication in zip(rows, ["  甲硝唑片；\n药B  ", None]):
+                        row.insert(position, medication)
+                baseline_result, baseline = self.run_extractor(headers, rows)
+                self.assertEqual(baseline_result.returncode, 0, baseline_result.stderr)
+                education_index = headers.index("患教内容阅读次数")
+                reduced_headers = headers[:education_index] + headers[education_index + 1:]
+                reduced_rows = [
+                    row[:education_index] + row[education_index + 1:] for row in rows
+                ]
+                result, payload = self.run_extractor(reduced_headers, reduced_rows)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(payload["headers"], reduced_headers)
+                self.assertEqual(payload["inputFormat"], baseline["inputFormat"])
+                self.assertEqual(payload["patients"], baseline["patients"])
+                self.assertEqual(payload["summary"], baseline["summary"])
+                self.assertEqual(payload["combinedMedicationSource"],
+                                 baseline["combinedMedicationSource"])
+
+    def test_optional_education_column_does_not_relax_other_header_rules(self):
+        sys.path.insert(0, str(SKILL_DIR / "scripts"))
+        from extract_patients import EXPECTED_HEADERS
+        for manufacturer in [False, True]:
+            headers = [header for header in EXPECTED_HEADERS if header != "患教内容阅读次数"]
+            if manufacturer:
+                headers.insert(10, "关联厂家用药")
+            invalid_layouts = [
+                [header for header in headers if header != "激活日期"],
+                [header for header in headers if header != "患者标签"],
+                [header for header in headers if header != "AI随访次数"],
+                headers + ["未知列"],
+                headers + ["患者标签"],
+                headers + ["患教内容阅读次数"],
+                headers + ["患教内容阅读次数", "患教内容阅读次数"],
+                headers + ["关联厂家用药", "关联厂家用药"],
+                headers + ["联合用药"],
+                [headers[1], headers[0]] + headers[2:],
+            ]
+            for invalid_headers in invalid_layouts:
+                with self.subTest(manufacturer=manufacturer, headers=invalid_headers):
+                    result, payload = self.run_extractor(invalid_headers, [])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIsNone(payload)
+                    self.assertIn("表头不符合", result.stderr)
+
     def test_monthly_nineteen_columns_preserve_manufacturer_medications_and_activation(self):
         sys.path.insert(0, str(SKILL_DIR / "scripts"))
         from extract_patients import EXPECTED_HEADERS

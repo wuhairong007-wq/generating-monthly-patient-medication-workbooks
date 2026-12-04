@@ -13,6 +13,9 @@ EXPECTED_HEADERS = [
     "疾病", "既往过敏史", "AI用药提醒次数", "AI随访次数", "症状自评完成次数",
     "患教内容阅读次数", "AI服务使用概况", "本月是否发生不良反应（AE）", "AE严重程度分级", "患者标签",
 ]
+MONTHLY_HEADERS_WITHOUT_EDUCATION = [
+    header for header in EXPECTED_HEADERS if header != "患教内容阅读次数"
+]
 REMINDER_HEADERS = [
     "序号", "患者唯一标识", "姓名", "性别", "年龄", "疾病", "既往过敏史", "联合用药",
     "用药方案确认时间", "用药方案", "用药周期", "方案链接", "本月是否发生不良反应（AE）",
@@ -83,10 +86,10 @@ def main():
     except StopIteration as exc:
         raise ValueError("患者文件至少需要标题行、表头行和数据行") from exc
     headers = [as_text(value) for value in header_row]
+    monthly_layouts = (EXPECTED_HEADERS, MONTHLY_HEADERS_WITHOUT_EDUCATION)
     monthly_manufacturer_layout = (
-        len(headers) == 19
-        and headers.count("关联厂家用药") == 1
-        and [header for header in headers if header != "关联厂家用药"] == EXPECTED_HEADERS
+        headers.count("关联厂家用药") == 1
+        and [header for header in headers if header != "关联厂家用药"] in monthly_layouts
     )
     matching_headers = headers
     preserve_manufacturer_medication = "联合用药" not in headers and "关联厂家用药" in headers
@@ -97,7 +100,7 @@ def main():
         ]
     if monthly_manufacturer_layout:
         input_format = "monthlyPatient19"
-    elif matching_headers == EXPECTED_HEADERS:
+    elif matching_headers in monthly_layouts:
         input_format = "monthlyPatient18"
     elif matching_headers == REMINDER_HEADERS:
         input_format = "medicationReminder13"
@@ -112,7 +115,7 @@ def main():
     elif matching_headers == REMINDER_SOURCE_OUTPUT_HEADERS:
         input_format = "medicationReminder18"
     else:
-        raise ValueError(f"第二行表头不符合18/19列源表或13/14/15/16/17/18列用药提醒契约：{headers}")
+        raise ValueError(f"第二行表头不符合17/18/19列月度源表（患教内容阅读次数可选）或13/14/15/16/17/18列用药提醒契约：{headers}")
 
     patients = []
     seen = set()

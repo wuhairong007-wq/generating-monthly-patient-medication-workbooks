@@ -50,12 +50,17 @@ class PortableWorkbookTest(unittest.TestCase):
         target.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         return target
 
-    def monthly_payload(self):
+    def monthly_payload(self, omit_education=False):
         headers = EXPECTED_HEADERS[:10] + ["关联厂家用药"] + EXPECTED_HEADERS[10:]
         rows = [[index, uid, "=1+1" if index == 1 else "测试患者", "2026-10-08 15:16:07",
                  "女", 42, "", "", "测试疾病", "无", "  测试产品  ",
                  0, 0, 0, 0, "", "否", "", "轻度患者"]
                 for index, uid in enumerate(["00009", "u2", "u1"], start=1)]
+        if omit_education:
+            education_index = headers.index("患教内容阅读次数")
+            headers.pop(education_index)
+            for row in rows:
+                row.pop(education_index)
         source = self.root / "月度患者清单19列.xlsx"
         # Input names that resemble formulas are explicitly stored as text.
         write_workbook(source, headers, rows)
@@ -85,7 +90,7 @@ class PortableWorkbookTest(unittest.TestCase):
                     self.assertIsNotNone(image.convert("RGB").getextrema())
 
     def test_monthly_cli_without_plugin_preserves_data_and_rejects_saved_tampering(self):
-        payload_path = self.monthly_payload()
+        payload_path = self.monthly_payload(omit_education=True)
         payload = json.loads(payload_path.read_text())
         self.run_script("build_workbooks.mjs", "--payload", payload_path,
                         "--reminder-template", SKILL / "assets/medication-reminder-template.xlsx",
@@ -139,7 +144,7 @@ class PortableWorkbookTest(unittest.TestCase):
                 shutil.copy2(target, destination / target.name)
 
     def test_adverse_cli_without_plugin_keeps_occurrence_and_wording_validation(self):
-        self.monthly_payload()
+        self.monthly_payload(omit_education=True)
         payload = self.root / "adverse.json"
         self.run_script("generate_adverse_reactions.py", "--patients", self.root / "patients.json",
                         "--product", "测试产品", "--service-start", "2026-10-01",
