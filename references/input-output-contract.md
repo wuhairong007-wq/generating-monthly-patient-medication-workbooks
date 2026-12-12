@@ -46,6 +46,8 @@
 
 13 列格式的 `inputFormat` 为 `medicationReminder13`，14 列格式为 `medicationReminder14`，15 列格式为 `medicationReminder15`，新版 16 列格式为 `medicationReminder16`，审核模板 17 列格式为 `medicationReminder17`，当前输出回读格式为 `medicationReminder18`。这些格式都没有激活日期，`用药方案确认时间` 是唯一的确认时间来源，必须非空且可解析；提取结果保留 `sourceConfirmationTime` 和 `confirmationTime`，并将 `activateTime` 置为空。新版三列分别保存为 `userType`、`sourceTaskId`、`sourceMonth`，逐患者原值转为文本透传，空值保持为空，不推断来源任务ID或来源月份。旧格式缺少三列时对应字段为空字符串。不得读取或解析旧 `手术名称`、`耗材名称`、`联合用药`、`用药方案` 来补造临床事实，手术名称和耗材名称必须根据本次公司、产品类型、产品名称与患者疾病重新生成。
 
+源表 `用药方案`、`用药周期` 为空不阻断提取或本次生成：列头仍须符合契约，但单元格不是必填临床输入，两项由本次完整 profile 生成。缺少原处方时执行下方用药资料情景契约，不要求用户预填这两列；真实记录模式仍不得用情景代替缺失的实际处方。缺少给药依据或 profile 必填字段与源表空白是不同问题，前者必须先补齐，不能绕过。
+
 所有提醒格式缺少 `联合用药` 列而有 `关联厂家用药` 列时，直接把逐患者原值写入输出“联合用药”，跳过该字段的生成；不追加、替换、拆分或重排药名，空值保持为空。其他列及顺序仍须满足对应契约。已有 `联合用药` 列时不做备用映射，不合并两列；额外列仍按固定表头契约校验。提取 JSON 的 `headers` 保留源表头，顶层 `combinedMedicationSource` 为 `关联厂家用药`，每位患者的 `sourceCombinedMedication` 保存原单元格文本（保留空格、换行及分隔符，空单元格转为空字符串）；其他输入的来源为 `generated`。不改写源 Excel，最终输出仍固定使用 `联合用药` 列名。
 
 生成器将该来源标记保存至 `meta.combinedMedicationSource` 并透传 `patients[].sourceCombinedMedication`。关联厂家用药限定全部方案的药品品种和顺序：用药方案、处方和逐药明细必须与源列一致，列一种只生成一种，列多种逐一生成。内部按括号外的顿号、逗号、分号或换行解析，M列原文保持不变；逐药精确匹配当前患者疾病profile的 `drugName`，不猜测商品名/通用名。空值、重复品种、括号不匹配、药名未知、匹配不唯一或缺少给药依据时停止并报告userid，不补药、不跳过患者。源值不是临床证据，仅限定提醒涉及的品种，剂量、频次、疗程及注意事项仍需说明书/指南和患者资料支持。不得据此认定完整治疗或已开立医嘱。
@@ -191,20 +193,24 @@ schema v2 不得包含顶层 `baseCompanions` 或 `conditionalGroups`。疾病�
 
 `allowSimulation` 默认 `true`，无需人工确认；明确真实记录请求设为 `false`。AI负责在调用脚本前补齐疾病专属情景规则，脚本不内置某个产品的通用术式。每条匹配情景规则必须有规范名称、非空假设列表和理由；生成器将使用情况写入 `meta.surgerySimulationAudit`，每项含 userid、产品、疾病、术式、缺口原因、假设及理由，并自动设置 `meta.simulation: true`。显式整批模拟可在 profile 设置 `simulation: true`。此元数据不写入最终工作簿；也不授权伪造引用、器械获批范围或放宽药物安全校验。
 
-## Payload
+### 用药资料情景契约
 
-缺少出院用药资料时，可在 profile 设置 `allowMedicationSimulation: true`，并在相应疾病方案添加：
+月度流程的情景补全同时适用于 `产品类型=用药` 和 `产品类型=器械`，含关联厂家固定品种来源，不限于出院康复。默认按已授权的AI情景补全继续，用户要求真实记录时除外；先根据患者疾病和说明书/指南完善全部给药字段及依据，再在 profile 设置 `allowMedicationSimulation: true`，并在需要补全的相应疾病方案添加：
 
 ```json
 {
   "medicationScenario": {
-    "assumptions": ["与已知疾病相容、原表缺失的出院康复情景前提"],
+    "assumptions": ["与已知疾病相容、原表缺失的用药情景前提；器械使用出院康复情景"],
     "rationale": "各前提与用药指征的联系，以及不能作为真实病史或医嘱的边界"
   }
 }
 ```
 
-生成器要求显式开启用药情景，且 `allowSimulation` 不为 `false`。缺少假设或理由时拒绝；情景不绕过过敏、出院依据及器械数量校验。逐患者记录 `meta.medicationSimulationAudit`，每项包含 `userid`、`disease`、`planId`、`drugNames`、`assumptions`、`rationale`，并自动设置 `meta.simulation: true`。内部情景不合并进患者原始字段，不新增Excel列；最终文件内容不出现“模拟”，文件名和交付说明保留情景性质。真实记录模式禁止使用假设补全。
+生成器要求显式开启用药情景，且 `allowSimulation` 不为 `false`；文件名含“模拟”不代替此配置，也不构成给药依据。缺少假设或理由时拒绝；`specification`、`singleDose`、`route`、`frequency`、`medicationTime`、正整数 `treatmentDays`、四项注意事项及药品依据仍须完整。情景不绕过过敏、禁忌或关键给药条件，不能任意猜填剂量/疗程；出院依据及3～5种药物门槛仅适用于器械。用药产品关联厂家来源列一种只生成一种，不自动补足3种、不为去重轮换剂量。
+
+逐患者记录 `meta.medicationSimulationAudit`，每项包含 `userid`、`disease`、`planId`、`drugNames`、`assumptions`、`rationale`，并自动设置 `meta.simulation: true`。内部情景不合并进患者原始字段，不改写 userid、疾病、人口学资料、过敏史、来源三列或源确认时间，不新增Excel列；最终文件内容不出现“模拟”，文件名和交付说明保留情景性质。真实记录模式设置 `allowSimulation: false`，禁止使用假设补全；缺少实际处方事实时要求补充。
+
+## Payload
 
 `records` 中每个元素严格为：
 

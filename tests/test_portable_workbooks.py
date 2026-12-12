@@ -18,7 +18,7 @@ from test_extract_patients import write_workbook
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
-from extract_patients import EXPECTED_HEADERS
+from extract_patients import EXPECTED_HEADERS, REMINDER_SOURCE_HEADERS
 
 NODE = os.environ.get("NODE_BINARY") or shutil.which("node")
 
@@ -88,6 +88,105 @@ class PortableWorkbookTest(unittest.TestCase):
                     self.assertGreater(image.width, 100)
                     self.assertGreater(image.height, 50)
                     self.assertIsNotNone(image.convert("RGB").getextrema())
+
+    def test_medication_scenario_from_blank_16_column_reminder_keeps_fixed_source(self):
+        headers = ["关联厂家用药" if name == "联合用药" else name
+                   for name in REMINDER_SOURCE_HEADERS]
+        uids = ["00009", "u2", "u1"]
+        rows = [
+            [index, uid, "测试患者", "女", 42, "测试疾病", "青霉素过敏",
+             "续订用户", "", "", "  测试产品  ", f"2026-11-0{index} 11:25:02",
+             "", "", "", "否"]
+            for index, uid in enumerate(uids, start=1)
+        ]
+        source = self.root / "用药提醒_审核修改模板-模拟.xlsx"
+        write_workbook(source, headers, rows)
+        before = source.read_bytes()
+        patients_path = self.root / "patients.json"
+        self.run_script("extract_patients.py", "--source", source, "--output", patients_path)
+        extracted = json.loads(patients_path.read_text())
+        self.assertEqual(extracted["inputFormat"], "medicationReminder16")
+        self.assertEqual(extracted["combinedMedicationSource"], "关联厂家用药")
+        spec = profile([disease_plan("测试方案", ["测试疾病"], [])])
+        product_path = self.write_json("profile.json", spec)
+        payload_path = self.root / "payload.json"
+        generate_args = ["--patients", patients_path, "--profile", product_path,
+                         "--output", payload_path]
+        # A filename is not simulation authorization.
+        self.run_script("generate_payload.py", *generate_args)
+        self.assertFalse(json.loads(payload_path.read_text())["meta"]["simulation"])
+        spec["allowMedicationSimulation"] = True
+        scenario = {
+            "assumptions": ["测试用药情景，源表未记载具体方案和周期"],
+            "rationale": "仅验证补全流程，不证明实际医嘱",
+        }
+        spec["diseasePlans"][0]["medicationScenario"] = scenario
+        self.write_json("profile.json", spec)
+        self.run_script("generate_payload.py", *generate_args)
+        payload = json.loads(payload_path.read_text())
+        self.assertTrue(payload["meta"]["simulation"])
+        self.assertEqual([item["userid"] for item in payload["patients"]], uids)
+        audits = payload["meta"]["medicationSimulationAudit"]
+        self.assertEqual([item["userid"] for item in audits], uids)
+        for item in audits:
+            self.assertEqual(item["drugNames"], ["测试产品"])
+            self.assertEqual(item["assumptions"], scenario["assumptions"])
+            self.assertEqual(item["rationale"], scenario["rationale"])
+        for person, row in zip(payload["patients"], rows):
+            self.assertEqual(person["confirmationTime"], row[11])
+            self.assertEqual(person["sourceCombinedMedication"], row[10])
+            self.assertEqual(person["allergyHistory"], row[6])
+            self.assertEqual(person["sourceTaskId"], "")
+            self.assertEqual(person["sourceMonth"], "")
+            self.assertTrue(person["medicationPlan"])
+            self.assertTrue(person["medicationCycle"])
+        self.assertEqual([item["combinedMedication"] for item in payload["records"]],
+                         [["测试产品"]] * len(uids))
+        self.assertEqual(len(payload["medicationItems"]), len(uids))
+        self.run_script("build_workbooks.mjs", "--payload", payload_path,
+                        "--reminder-template", SKILL / "assets/medication-reminder-template.xlsx",
+                        "--medication-template", SKILL / "assets/medication-list-template.xlsx",
+                        "--output-dir", self.root)
+        reminder = self.root / "用药提醒_测试产品_模拟.xlsx"
+        medication = self.root / "用药方案_测试产品_模拟.xlsx"
+        report = self.root / "verification.json"
+        self.run_script("verify_workbooks.mjs", "--payload", payload_path,
+                        "--reminder", reminder, "--medication", medication, "--report", report)
+        self.assertEqual(json.loads(report.read_text())["status"], "passed")
+        self.check_previews(self.root, ["reminder", "medication"])
+        for path in (reminder, medication):
+            book = openpyxl.load_workbook(path)
+            sheet = book.active
+            self.assertEqual([sheet.cell(r, 2).value for r in range(3, 6)], uids)
+            for row in sheet.iter_rows():
+                for cell in row:
+                    self.assertNotIn("模拟", str(cell.value or ""))
+            if path == reminder:
+                for index, source_row in enumerate(rows, start=3):
+                    self.assertEqual(sheet.cell(index, 13).value, source_row[10])
+                    self.assertEqual(sheet.cell(index, 14).value, source_row[11])
+                    self.assertTrue(sheet.cell(index, 15).value)
+                    self.assertTrue(sheet.cell(index, 16).value)
+                    self.assertIsNone(sheet.cell(index, 9).value)
+                    self.assertIsNone(sheet.cell(index, 10).value)
+            book.close()
+        for field, value, error in [
+            ("allowSimulation", False, "用药情景"),
+            ("singleDose", "", "singleDose"),
+            ("avoidIfAllergyContains", ["青霉素"], "过敏"),
+        ]:
+            with self.subTest(field=field):
+                invalid = copy.deepcopy(spec)
+                target = invalid if field == "allowSimulation" else invalid["baseMedication"]
+                target[field] = value
+                self.write_json("profile.json", invalid)
+                rejected_path = self.root / f"rejected-{field}.json"
+                result = self.run_script("generate_payload.py", "--patients", patients_path,
+                                         "--profile", product_path, "--output", rejected_path,
+                                         success=False)
+                self.assertIn(error, result.stderr)
+                self.assertFalse(rejected_path.exists())
+        self.assertEqual(source.read_bytes(), before)
 
     def test_monthly_cli_without_plugin_preserves_data_and_rejects_saved_tampering(self):
         payload_path = self.monthly_payload(omit_education=True)

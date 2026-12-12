@@ -24,7 +24,7 @@ class SkillContractTest(unittest.TestCase):
 
     def test_skill_declares_semantic_version(self):
         frontmatter = self.skill.split("---", 2)[1]
-        self.assertIn('version: "1.24.4"', frontmatter)
+        self.assertIn('version: "1.24.5"', frontmatter)
 
     def test_summary_plan_omits_conditional_notes_without_changing_dosing(self):
         for document in (self.skill, self.contract, self.clinical_rules):
@@ -37,6 +37,15 @@ class SkillContractTest(unittest.TestCase):
             for field in ("allowMedicationSimulation", "medicationScenario", "assumptions",
                           "rationale", "medicationSimulationAudit"):
                 self.assertIn(field, document)
+
+    def test_medication_scenario_routing_is_shared_before_product_specific_steps(self):
+        shared_rules = self.skill.split("## 执行流程", 1)[0]
+        for field in ("allowMedicationSimulation", "medicationScenario", "medicationSimulationAudit"):
+            self.assertIn(field, shared_rules)
+        for document in (self.skill, self.contract, self.clinical_rules):
+            self.assertIn("产品类型=用药", document)
+            self.assertIn("产品类型=器械", document)
+            self.assertIn("源表 `用药方案`、`用药周期` 为空", document)
 
     def test_device_medications_target_post_discharge_recovery(self):
         for document in (self.skill, self.contract, self.clinical_rules):

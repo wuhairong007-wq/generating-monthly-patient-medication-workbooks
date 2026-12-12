@@ -2,7 +2,7 @@
 name: generating-monthly-patient-medication-workbooks
 description: Use this skill whenever a user asks “生成月度患者清单” or “生成不良反应清单 依据文件：... 产品：...” or provides a monthly patient Excel and wants individualized 联合用药、处方清单、器械手术方案、用药提醒、用药方案 or product-aware 不良反应 workbooks, or asks 生成洞察报告、生成患者调研访谈、生成深度访谈 from service Excel files to create Word reports. It preserves the required userid scope exactly, derives clinically supported content from patient data, authors from bundled templates, and verifies final Excel files.
 metadata:
-  version: "1.24.4"
+  version: "1.24.5"
 ---
 
 # 生成月度患者用药清单
@@ -87,6 +87,14 @@ metadata:
 
 输入、输出及 profile 契约见 [references/input-output-contract.md](references/input-output-contract.md)。临床生成边界见 [references/clinical-generation-rules.md](references/clinical-generation-rules.md)，每次生成前必须阅读全文。
 
+## 月度用药资料缺失的共用规则
+
+本节同时适用于 `产品类型=用药` 和 `产品类型=器械`，不属于器械专属分支。月度清单默认按已授权的AI情景补全继续；用户明确要求真实记录时除外。源表 `用药方案`、`用药周期` 为空不是输入失败：这两列是本次生成结果，不要求用户先填写，也不因缺少原始处方、具体用药指征或康复症状而直接终止。文件名含“模拟”不代替本次模式设置，不提供任何给药依据。
+
+先按患者疾病及源列品种核对说明书/指南，完善本次 profile 的规格、每次用量、途径、频次、具体提醒时点、疗程和四项注意事项；再设置 `allowMedicationSimulation: true`，为需要补全的疾病方案提供非空 `medicationScenario.assumptions` 和 `rationale`，然后运行生成、构建及独立验证。不能把“缺少源处方”等同于“缺少药品依据”，也不能仅开启开关而不补齐 profile。生成器逐患者保存 `meta.medicationSimulationAudit` 并设置 `meta.simulation`；文件名和交付说明保留情景性质。
+
+不得改写 userid、疾病、年龄、性别、过敏史、来源三列或源确认时间，不得把情景称为实际病史、已完成检查或已批准医嘱。关联厂家来源继续执行固定品种规则：用药产品列一种只生成一种，不自动补足3种、不为去重轮换剂量；器械仍执行出院后阶段及3～5种药物门槛。补全不替代真实引用和给药条件；缺少可靠依据或关键给药条件、存在过敏/禁忌冲突时，报告具体缺口并停止，不以常用成人剂量或通用疗程猜填。用户要求真实记录时设置 `allowSimulation: false`，不启用用药情景；缺少实际处方事实则要求补充。具体情景字段与边界见两份参考文件。
+
 ## 执行流程
 
 1. 在可写的任务目录中工作，绝不改写输入文件。使用 `scripts/extract_patients.py` 读取患者表：
@@ -97,12 +105,11 @@ metadata:
 
    提取结果的 `inputFormat` 为 `monthlyPatient18`、`monthlyPatient19`、`medicationReminder13`、`medicationReminder14`、`medicationReminder15`、`medicationReminder16`、`medicationReminder17` 或 `medicationReminder18`。月度源表允许省略患教列，格式标记不变；患者标签统一使用“正常”表示无风险标签，兼容旧值“无”和当前值“正常”：旧值“无”在提取后规范化为“正常”，其他标签保持原值。各用药提醒格式必须有合法的 `用药方案确认时间`；提取器将其保留为 `sourceConfirmationTime`，生成器会原样复用该确认时间，验证器不要求不存在的 `activateTime`。新版来源字段保存为 `userType`、`sourceTaskId` 和 `sourceMonth`。
 
-2. 查看 `patients.json` 的疾病、年龄、性别、过敏史和 AE 分布。按 `ceil(患者数/100)` 计算用药方案建议去重目标，即每增加 100 条记录增加 1 组，用于优先丰富方案多样性但不作为生成阻断条件。核对当前产品的药品说明书/监管信息及每个疾病直接相关的指南，建立 `schemaVersion: 2` 的 `product-profile.json`；其中 `companyName` 必须精确保存用户“公司：”参数。不要从示例产品复制药物；每个疾病治疗候选药必须声明 `role: diseaseTreatment`、疾病关联理由和药品依据。
+2. 查看 `patients.json` 的疾病、年龄、性别、过敏史和 AE 分布；缺少用药资料时先执行上方共用规则，不仅在器械分支中处理。按 `ceil(患者数/100)` 计算用药方案建议去重目标，即每增加 100 条记录增加 1 组，用于优先丰富方案多样性但不作为生成阻断条件。核对当前产品的药品说明书/监管信息及每个疾病直接相关的指南，建立 `schemaVersion: 2` 的 `product-profile.json`；其中 `companyName` 必须精确保存用户“公司：”参数。不要从示例产品复制药物；每个疾病治疗候选药必须声明 `role: diseaseTreatment`、疾病关联理由和药品依据。
 3. profile 中把当前药品设为 `baseMedication`；仅把复溶液等与产品直接绑定的辅助品放入 `directProductAdjuncts`。按输入中的疾病分别建立 `diseasePlans`，每个方案都要有疾病条件、独立依据、`allowProductOnly` 和 `medicationGroups`。疾病方案未设置数量字段时，默认至少 3 种联合用药和至少 2 种疾病治疗药；只有产品说明书或直接相关指南支持时，才可为单药或双药方案设置 `minimumCombinedMedicationCount` 、`minimumDiseaseMedicationCount` 和非空 `medicationCountRationale`。念珠菌性阴道炎、复发性阴道念珠菌病、混合性阴道感染和二重感染等可能适用克霉唑阴道片单药或双药方案的疾病，必须由本次 profile 的证据明确配置，不能依据疾病名称自动放宽。每位患者必须且只能匹配一个 `diseasePlan`，并从该方案中选出该方案宣告的最少疾病治疗药；直接产品辅助品不计入疾病治疗药数量。优先为每个药组配置多个同疾病、同治疗角色且有依据的安全候选；同一药品的已核实规格、剂量、频次、时段或疗程变体使用 `regimenVariants` 配置，并逐变体提供药品依据，生成器按输入顺序对安全候选组合和变体做确定性轮换。
    当前产品、直接产品辅助品、疾病治疗候选药和自动检索补充药都必须通过患者级过敏筛选：既检查 profile 的 `avoidIfAllergyContains`，也检查药名（去除常见剂型后）是否直接命中过敏史；复杂交叉过敏关系必须由 profile 明确配置。最终输出前再次校验全部待输出药物，任一药物与既往过敏史冲突即停止生成，并提示 userid、过敏史、冲突药名和人工审核/安全替代方案要求，不得仅在注意事项中标记后继续输出。
    如果某个已匹配疾病方案在过敏/禁忌筛选后低于该方案声明的最低疾病治疗药数，默认自动联网检索高可信来源并尝试补充候选；可通过环境变量 `AUTO_MEDICATION_SEARCH=0` 关闭。检索只接受白名单官方/指南来源，不把搜索摘要当作药品依据；候选必须带完整规格、剂量、途径、频次、时间和疗程字段；候选字段不完整、无来源或仍不足该方案门槛时保持停止。检索过程写入 payload `meta.searchAudit`，不改写输入文件。
 4. 若 `产品类型=器械`，先核对当前产品的适用范围，再在本次产品 profile 中按患者疾病建立规范 `surgeryRules`，每位患者必须且只能匹配一条非空术式规则；联合用药按出院后康复用药选择，不能沿用仅适用于住院或术中的药品。每种候选药及给药变体须明确 `careStage: "postDischarge"`、非空 `dischargeRationale` 和支持该出院后方案的 `evidence`，具体规则见临床生成规则。月度患者清单默认已授权AI模拟：缺少具体部位、实际术式或器械适用依据时，不再因证据不足要求人工确认；AI结合当前产品、患者疾病及医学常识建立 `simulatedSurgeryRules`，输出规范术式，在内部 `assumptions` 和 `rationale` 中记录假设及缺口。规则格式见输入输出契约。缺少补全规则时先由AI补齐再运行生成器，不得把原不确定文案简单删掉当作事实。不得宣称假设证明真实手术发生、器械获批用途或已开立医嘱。用户明确要求真实记录时设置 `allowSimulation: false`，按真实依据生成。
-   缺少出院处方、用药指征或康复症状时，月度清单按AI情景补全继续生成，不再仅因原表未提供这些资料而停止。设置 `allowMedicationSimulation: true`，为相应疾病方案提供 `medicationScenario.assumptions` 和 `rationale`；生成器逐患者保存 `meta.medicationSimulationAudit` 并设置 `meta.simulation`。补全不得改写已知疾病、过敏史及源确认时间，不得虚构引用、检查结果或已批准医嘱；逐药仍须有真实药品依据，满足出院阶段、禁忌及数量要求。真实记录模式关闭补全。格式和边界见两份契约参考文件。
 5. 生成 payload：
 
    ```bash
