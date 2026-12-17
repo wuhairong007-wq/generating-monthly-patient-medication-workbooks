@@ -45,6 +45,8 @@
 
 ## 执行
 
+完成第 1 步后，将当前请求保存到新 WORK/request.txt，运行 `python3 scripts/run_workflow.py report --input WORK/request.txt --work-dir WORK`，代替第 2～3 步分步命令。脚本按当次输入完成解析、提取、制图、构建及结构校验；第 4～7 步继续核对统计、版式和交付。无需再次确认可选表、模板或历史差异。统计缺项不得用 AI 估算。
+
 1. 全文阅读 [insight-report-schema.md](insight-report-schema.md)、[insight-report-writing.md](insight-report-writing.md)、[insight-report-template-contract.md](insight-report-template-contract.md)，并读取 `assets/patient-insight-report-generation-prompt-template.md.docx`。该 DOCX 是固定内容与格式的提示词模板，不是直接填充的成品文档。其中“01–05”等文件命名为模板示例；本功能输入角色和份数以本页月度4/5表或兼容6/7表的当前数据契约为准。
 2. 在独立任务目录保存请求为 `request.txt`，运行 `node scripts/parse_report_request.mjs --input WORK/request.txt --output WORK/request.json`。解析结果中的 product、period、sourcePaths、client、provider、templatePath用于本次生成。
 3. 使用工作区依赖中的 Python（需要 openpyxl、python-docx、lxml、Pillow）执行：

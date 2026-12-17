@@ -12,7 +12,7 @@ from pathlib import Path
 import openpyxl
 from PIL import Image
 
-from test_disease_specific_plans import disease_plan, profile
+from test_disease_specific_plans import disease_plan, group, medication, profile
 from test_extract_patients import write_workbook
 
 
@@ -88,6 +88,156 @@ class PortableWorkbookTest(unittest.TestCase):
                     self.assertGreater(image.width, 100)
                     self.assertGreater(image.height, 50)
                     self.assertIsNotNone(image.convert("RGB").getextrema())
+
+    def monthly_draft(self):
+        headers = ["关联厂家用药" if name == "联合用药" else name for name in REMINDER_SOURCE_HEADERS]
+        rows = [[i, f"u{i}", "测试患者", "女", 42, disease, "无", "", "", "", "测试产品",
+                 "2026-11-01 10:20:30", "", "", "", "否"] for i, disease in enumerate(["甲", "乙", "甲"], 1)]
+        source = self.root / "input.xlsx"
+        write_workbook(source, headers, rows)
+        patients, draft = self.root / "patients.json", self.root / "profile.json"
+        extract = ["--source", source, "--output", patients, "--company", "测试公司", "--product", "测试产品",
+                   "--profile-draft", draft]
+        tasks = json.loads(self.run_script("extract_patients.py", *extract).stdout)["researchTasks"]
+        self.assertEqual(tasks["plans"], {"plan-1": ["甲"], "plan-2": ["乙"]})
+        self.assertEqual(tasks["product"], "测试产品")
+        self.assertEqual(len(tasks["productFields"]), 6)
+        self.assertNotIn("测试患者", json.dumps(tasks, ensure_ascii=False))
+        spec = json.loads(draft.read_text())
+        self.assertEqual([p["when"]["diseaseEqualsAny"] for p in spec["diseasePlans"]], [["甲"], ["乙"]])
+        self.assertFalse(spec["baseMedication"]["singleDose"])
+        spec["evidence"] = profile([])["evidence"]
+        for plan, name in zip(spec["diseasePlans"], ["甲", "乙"]):
+            self.assertIn(name, plan["medicationScenario"]["assumptions"][0])
+            plan["evidence"] = disease_plan(name, [name], [])["evidence"]
+            plan["medicationScenario"]["rationale"] = f"{name}的测试说明"
+        return spec, extract
+
+    def test_demo_missing_sources_are_routed_to_ai_for_all_plans(self):
+        spec, _ = self.monthly_draft()
+        spec["evidence"] = []
+        for plan in spec["diseasePlans"]:
+            plan["evidence"] = []
+        error = self.run_monthly(spec, success=False).stderr
+        self.assertIn("由AI检索公开资料", error)
+        self.assertIn("产品、plan-1、plan-2", error)
+
+    def test_monthly_draft_to_verified_pair(self):
+        spec, extract = self.monthly_draft()
+        patients, draft = self.root / "patients.json", self.root / "profile.json"
+        spec["baseMedication"] = profile([])["baseMedication"]
+        self.write_json("profile.json", spec)
+        self.run_script("extract_patients.py", *extract, success=False)
+        self.assertEqual(json.loads(draft.read_text()), spec)
+        args = ["--patients", patients, "--profile", draft, "--output", self.root / "payload.json",
+                "--workbooks-dir", self.root]
+        self.run_script("generate_payload.py", *args, "--output", draft, success=False)
+        self.assertEqual(json.loads(draft.read_text()), spec)
+        result = json.loads(self.run_script("generate_payload.py", *args).stdout)
+        self.assertEqual(result["matchedByDisease"], {"甲": 2, "乙": 1})
+        self.assertEqual(len(result["outputs"]), 2)
+        self.assertEqual(json.loads(Path(result["verification"]).read_text())["status"], "passed")
+        self.check_previews(Path(result["verification"]).parent, ["reminder", "medication"])
+        book = openpyxl.load_workbook(result["outputs"]["medicationOutputPath"], read_only=True)
+        self.assertNotRegex(book.active["A1"].value, "演示|模拟|非医嘱")
+        meta = json.loads((self.root / "payload.json").read_text())["meta"]
+        self.assertEqual(meta["medicationResearchByPlan"], {p["id"]: p["evidence"] for p in spec["diseasePlans"]})
+        values = list(book.active.iter_rows(min_row=3, values_only=True))
+        book.close()
+        self.assertEqual([row[1] for row in values], ["u1", "u2", "u3"])
+        self.assertTrue(all(all(row[7:12]) for row in values))
+        spec["baseMedication"].update(specification="   ", singleDose="", frequency="", treatmentDays=None)
+        self.write_json("profile.json", spec)
+        error = self.run_script("generate_payload.py", *args, success=False)
+        self.assertIn("缺少specification、singleDose、frequency、treatmentDays", error.stderr)
+        for count in ("甲（2人）", "乙（1人）"):
+            self.assertIn(count, error.stderr)
+        self.assertEqual(len(list(self.root.rglob("verification.json"))), 1)
+
+    def regimen_draft(self):
+        spec, _ = self.monthly_draft()
+        drug = medication("测试产品")
+        spec["baseMedication"]["precautions"] = drug["precautions"]
+        spec["evidence"][0]["regimen"] = {key: drug[key] for key in (
+            "specification", "singleDose", "route", "frequency", "medicationTime", "treatmentDays"
+        )}
+        return spec
+
+    def run_monthly(self, spec, *, success=True, pair=False):
+        draft = self.write_json("profile.json", spec)
+        args = ["--patients", self.root / "patients.json", "--profile", draft,
+                "--output", self.root / "payload.json"]
+        if pair:
+            args.extend(["--workbooks-dir", self.root])
+        return self.run_script("generate_payload.py", *args, success=success)
+
+    def test_shared_regimen_from_blank_draft_reaches_both_workbooks(self):
+        spec = self.regimen_draft()
+        self.assertFalse(spec["baseMedication"]["singleDose"])
+        report = json.loads(self.run_monthly(spec, pair=True).stdout)
+        self.assertEqual(report["matchedByDisease"], {"甲": 2, "乙": 1})
+        self.assertEqual(json.loads(Path(report["verification"]).read_text())["status"], "passed")
+        for key, columns, expected in [
+            ("medicationOutputPath", slice(7, 12), ("10mg/片", "10mg", "每日1次", "08:00", 30)),
+            ("reminderOutputPath", slice(14, 16), ("测试产品10mg", "30天")),
+        ]:
+            book = openpyxl.load_workbook(report["outputs"][key], read_only=True)
+            rows = list(book.active.iter_rows(min_row=3, values_only=True))
+            book.close()
+            self.assertEqual([row[1] for row in rows], ["u1", "u2", "u3"])
+            self.assertEqual([row[columns] for row in rows], [expected] * 3)
+        self.assertEqual(json.loads((self.root / "profile.json").read_text()), spec)
+
+    def test_specific_regimen_and_conditional_base_give_same_patient_order_and_audit(self):
+        spec = self.regimen_draft()
+        common = spec["evidence"][0]["regimen"]
+        second = dict(common, singleDose="20mg", treatmentDays=7)
+        spec["diseasePlans"][1]["evidence"][0]["regimen"] = second
+        for conditional in (False, True):
+            if conditional:
+                spec["baseMedication"].update(spec["evidence"][0].pop("regimen"), when={"diseaseEqualsAny": ["甲"]})
+                alternative = medication("测试产品")
+                alternative.update(spec["diseasePlans"][1]["evidence"][0].pop("regimen"))
+                spec["diseasePlans"][1]["medicationGroups"] = [group("乙组", [alternative])]
+            self.run_monthly(spec)
+            payload = json.loads((self.root / "payload.json").read_text())
+            audit = payload["meta"]["medicationSimulationAudit"]
+            self.assertEqual([a["userid"] for a in audit], ["u1", "u2", "u3"])
+            self.assertEqual([a["regimen"] for a in audit], [common, second, common])
+            self.assertEqual([p["medicationCycle"] for p in payload["patients"]], ["30天", "7天", "30天"])
+
+    def test_shared_regimen_keeps_age_rules_and_allergy_checks(self):
+        spec = self.regimen_draft()
+        spec["baseMedication"]["ageDoseRules"] = [{"ageMin": 42, "singleDose": "5mg"}]
+        self.run_monthly(spec)
+        data = json.loads((self.root / "payload.json").read_text())
+        self.assertEqual(data["meta"]["medicationSimulationAudit"][0]["regimen"]["singleDose"], "5mg")
+        self.assertEqual(data["medicationItems"][0]["singleDose"], "5mg")
+        spec["diseasePlans"][1]["evidence"][0]["regimen"] = spec["evidence"][0]["regimen"]
+        self.assertIn("年龄剂量", self.run_monthly(spec, success=False).stderr)
+        spec["diseasePlans"][1]["evidence"][0].pop("regimen")
+        patients = json.loads((self.root / "patients.json").read_text())
+        patients["patients"][1]["allergyHistory"] = "测试产品过敏"
+        self.write_json("patients.json", patients)
+        self.assertIn("u2", self.run_monthly(spec, success=False).stderr)
+
+    def test_regimen_cannot_bypass_evidence_or_existing_rules(self):
+        original = self.regimen_draft()
+        for error, change in [
+            ("多个给药方案", lambda s: s["evidence"].append(s["evidence"][0])),
+            ("title、url、scope", lambda s: s["evidence"][0].pop("scope")),
+            ("缺少frequency", lambda s: s["evidence"][0]["regimen"].pop("frequency")),
+            ("冲突", lambda s: s["baseMedication"].update(singleDose="其他")),
+            ("仅适用于", lambda s: s.update(allowSimulation=False)),
+            ("条件基础药", lambda s: s["baseMedication"].update(when={"ageMin": 65})),
+            ("_resolvedMedication", lambda s: s["diseasePlans"][0].update(_resolvedMedication={})),
+            ("缺少用药情景", lambda s: s["diseasePlans"][0].pop("medicationScenario")),
+        ]:
+            with self.subTest(error=error):
+                spec = copy.deepcopy(original)
+                change(spec)
+                self.assertIn(error, self.run_monthly(spec, success=False).stderr)
+                self.assertFalse((self.root / "payload.json").exists())
 
     def test_medication_scenario_from_blank_16_column_reminder_keeps_fixed_source(self):
         headers = ["关联厂家用药" if name == "联合用药" else name

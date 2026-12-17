@@ -117,10 +117,11 @@ export function validateSimulationPresentation(payload, outputPaths, sheets = []
     const fileName = String(outputPath).split(/[\\/]/).pop();
     assert(fileName.includes("模拟"), "情景工作簿文件名必须包含模拟");
   }
+  const marker = payload.meta.productType === "用药" ? /模拟|演示|非医嘱/ : /模拟/;
   for (const sheet of sheets) {
-    assert(!String(sheet.name).includes("模拟"), "工作表名称不能包含模拟文案");
+    assert(!marker.test(String(sheet.name)), "工作表名称不能包含情景标记，标记仅用于文件名");
     for (const row of sheet.values) {
-      assert(row.every(value => typeof value !== "string" || !value.includes("模拟")), "工作簿内容不能包含模拟文案，请重写展示内容并保留临床注意事项");
+      assert(row.every(value => typeof value !== "string" || !marker.test(value)), "工作簿内容不能包含情景标记，请仅在文件名标注并保留临床注意事项");
     }
   }
 }
@@ -142,14 +143,16 @@ export function validateMedicationMinimums(payload) {
   validateSourceMedicationRecords(payload);
   if (meta.combinedMedicationSource === "关联厂家用药" && meta.productType === "用药") return;
   if (meta.productType === "器械") {
+    const floor = meta.allowSimulation === true && meta.simulation === true ? 1 : 3;
     for (const record of records) {
-      const combined = meta.minimumCombinedMedicationCountByUserid?.[record.userid] ?? 3;
-      const disease = meta.minimumDiseaseMedicationCountByUserid?.[record.userid] ?? 3;
-      assert(Number.isInteger(combined) && combined >= 3 && combined <= 5 && Number.isInteger(disease) && disease >= 3 && disease <= combined, `${record.userid}器械最低药品数量必须至少3种且疾病治疗药数量不大于总数`);
+      const combined = meta.minimumCombinedMedicationCountByUserid?.[record.userid] ?? floor;
+      const disease = meta.minimumDiseaseMedicationCountByUserid?.[record.userid] ?? floor;
+      assert(Number.isInteger(combined) && combined >= floor && combined <= 5 && Number.isInteger(disease) && disease >= floor && disease <= combined, `${record.userid}器械最低药品数量必须至少${floor}种且疾病治疗药数量不大于总数`);
       const names = record.combinedMedication;
       assert(!names.includes(meta.productName), `${record.userid}器械产品不能计入联合用药药品数`);
       assert(new Set(names).size === names.length, `${record.userid}器械联合用药存在重复药品`);
       assert(names.length >= combined, `${record.userid}联合用药至少需要${combined}项`);
+      assert(names.length <= 5, `${record.userid}器械联合用药不能超过5种`);
       const diseaseNames = meta.diseaseMedicationNamesByUserid?.[record.userid];
       assert(Array.isArray(diseaseNames) && new Set(diseaseNames).size >= disease, `${record.userid}疾病治疗药至少需要${disease}种`);
       assert(diseaseNames.every(name => names.includes(name)), `${record.userid}疾病治疗药来源与联合用药不一致`);

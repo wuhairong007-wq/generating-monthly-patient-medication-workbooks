@@ -1,6 +1,19 @@
 import re
 
 
+SPECIAL_DEVICE_COMPANY = "商联医药(河南)有限公司（器械）"
+
+
+def effective_combined_medication_source(source, patients, company, product_type, product):
+    if (source == "关联厂家用药" and company == SPECIAL_DEVICE_COMPANY and product_type == "器械"
+            and product and patients and all(
+                isinstance(p.get("sourceCombinedMedication"), str)
+                and p["sourceCombinedMedication"].strip() == product for p in patients
+            )):
+        return "generated"
+    return source
+
+
 PRECAUTION_SECTIONS = ("饮食禁忌", "合并用药", "用药观察", "储存保存")
 SECTION_LABEL = re.compile(r"(饮食禁忌|合并用药|用药观察|储存保存)[:：]")
 PRECAUTION_SEPARATOR = r"(?:[。；，、！？：;,!?:]|\.(?!\d))"

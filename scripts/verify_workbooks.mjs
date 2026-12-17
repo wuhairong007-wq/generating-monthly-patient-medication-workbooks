@@ -95,6 +95,8 @@ validateSimulationPresentation(payload, [reminderPath, medicationPath], [
 ]);
 assert(medicationValues.length === payload.medicationItems.length + 2, `用药方案行数错误：${medicationValues.length}`);
 const medicationRows = medicationValues.slice(2);
+assert(reminderRows.every(row => [14, 15].every(i => String(row[i] ?? "").trim())), "提醒表用药方案或周期为空");
+assert(medicationRows.every(row => [7, 8, 9, 10, 11].every(i => String(row[i] ?? "").trim())), "用药方案 H:L 五项给药字段不得为空");
 const expectedRows = monthlyWorkbookRows(payload);
 const medicationUserids = medicationRows.map((row) => String(row[1] ?? ""));
 assert(JSON.stringify([...new Set(medicationUserids)]) === JSON.stringify(expectedUserids), "用药方案userid覆盖或患者顺序与源数据不一致");

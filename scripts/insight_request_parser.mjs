@@ -11,6 +11,7 @@ function extractOptionalValue(text, label) {
 }
 
 export function parseInsightRequest(text) {
+  text = text.replace(/\\+[ \t]*$/gm, '');
   if (!text.includes('生成洞察报告')) throw new Error('缺少“生成洞察报告”触发词');
 
   const product = extractValue(text, '产品');
@@ -72,5 +73,6 @@ export function parseDeepInterviewRequest(text) {
   if (templatePaths.length && (!allowedTemplateCounts.includes(templatePaths.length) || templatePaths.some((p) => !p.toLowerCase().endsWith('.docx')))) {
     throw new Error(researchMethod === '电话随访' ? '输出文件模板须为一份明细 .docx 或原有两份 .docx' : '输出文件模板须为两份 .docx');
   }
-  return { researchTime, researchMethod, dialogueMode, simulationAuthorized: dialogueMode === 'simulated', outputKinds, count: Number(countMatch[1]), includeMild: mildText === '是', sourcePaths, templatePaths };
+  const product = extractOptionalValue(text, '产品') || extractOptionalValue(text, '产品名称');
+  return { ...(product ? { product } : {}), researchTime, researchMethod, dialogueMode, simulationAuthorized: dialogueMode === 'simulated', outputKinds, count: Number(countMatch[1]), includeMild: mildText === '是', sourcePaths, templatePaths };
 }

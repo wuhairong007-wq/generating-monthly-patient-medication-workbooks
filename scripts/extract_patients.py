@@ -7,6 +7,8 @@ from pathlib import Path
 
 import openpyxl
 
+from medication_fields import effective_combined_medication_source
+
 
 EXPECTED_HEADERS = [
     "序号", "患者唯一标识", "姓名", "激活日期", "性别", "年龄", "联系电话", "所属地区",
@@ -66,18 +68,90 @@ def as_datetime(value, userid, label="激活日期"):
         raise ValueError(f"{userid}{label}无效：{value}") from exc
 
 
+def monthly_draft(data, company, product, product_type="用药"):
+    fixed = data["combinedMedicationSource"] == "关联厂家用药"
+    single = fixed and all(p["sourceCombinedMedication"].strip() == product for p in data["patients"])
+    plans = []
+    for index, disease in enumerate(data["summary"]["diseaseCounts"], 1):
+        plans.append({
+            "id": f"plan-{index}", "when": {"diseaseEqualsAny": [disease]},
+            "evidence": [], "allowProductOnly": False, "medicationGroups": [],
+            "medicationScenario": {"assumptions": [], "rationale": ""},
+        })
+    if product_type == "器械":
+        for plan in plans:
+            plan.update(minimumCombinedMedicationCount=1, minimumDiseaseMedicationCount=1)
+        return dict(schemaVersion=2, companyName=company, productType=product_type, productName=product,
+                    simulation=True, allowSimulation=True, allowMedicationSimulation=True,
+                    evidence=[], directProductAdjuncts=[], diseasePlans=plans, surgeryRules=[],
+                    simulatedSurgeryRules=[dict(when=plan["when"], surgeryName="", assumptions=[], rationale="")
+                                           for plan in plans], globalNotes=[])
+    drug = dict.fromkeys(("specification", "singleDose", "route", "frequency", "medicationTime"), "")
+    drug.update(drugName=product, treatmentDays=None, avoidIfAllergyContains=[], ageDoseRules=[],
+                precautions=dict.fromkeys(("饮食禁忌", "合并用药", "用药观察", "储存保存"), ""))
+    if single:
+        for plan in plans:
+            disease = plan["when"]["diseaseEqualsAny"][0]
+            plan["medicationScenario"]["assumptions"] = [
+                f"仅在{disease}对应的治疗阶段适用{product}时考虑本提醒；厂家列不证明实际处方或给药条件已满足",
+            ]
+            plan.update(allowProductOnly=True, minimumCombinedMedicationCount=1,
+                        minimumDiseaseMedicationCount=0,
+                        medicationCountRationale="仅提醒厂家列出的单一品种，不代表完整治疗方案")
+    return dict(schemaVersion=2, companyName=company, productType="用药", productName=product,
+                simulation=True, allowSimulation=True, allowMedicationSimulation=True,
+                evidence=[], baseMedication=drug, directProductAdjuncts=[], diseasePlans=plans,
+                surgeryRules=[], globalNotes=[])
+
+
+def research_tasks(draft):
+    """Local instructions for the assistant. Never forward raw workbook cells to a search service."""
+    if draft["productType"] == "器械":
+        return {
+            "product": draft["productName"], "productType": "器械",
+            "action": "默认系统演示，无需再次确认。AI查证器械适用范围、术式和各病种出院后康复用药。仅检索公开术语。",
+            "plans": {p["id"]: p["when"]["diseaseEqualsAny"] for p in draft["diseasePlans"]},
+            "writeTo": "逐病种补齐evidence、medicationScenario和medicationGroups；填好simulatedSurgeryRules，已有可靠术式则移入surgeryRules。",
+            "medicationFields": ["careStage=postDischarge", "dischargeRationale", "evidence", "specification",
+                                 "singleDose", "route", "frequency", "medicationTime", "treatmentDays", "precautions"],
+            "constraints": "器械演示每人1至5种有依据的出院后疾病治疗药，固定品种不增减；保留过敏禁忌检查。完成后直接生成校验两表。",
+        }
+    drug = draft["baseMedication"]
+    return {
+        "purpose": "系统演示，非医嘱",
+        "action": "由AI直接检索公开资料并回填本批配置，无需用户提交临床确认材料。仅用规范药名、病名检索。重跑以当前源表为准，无需再次确认授权或修正内容。检查本批过敏、禁忌等冲突，校验通过直接交付两表。",
+        "product": draft["productName"],
+        "productFields": [key for key, value in drug.items() if value is None or value == ""],
+        "precautions": list(drug["precautions"]),
+        "plans": {plan["id"]: plan["when"]["diseaseEqualsAny"] for plan in draft["diseasePlans"]},
+        "writeTo": "公开资料写入evidence，演示前提和取值理由写入medicationScenario，给药字段填入baseMedication或对应候选药",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--profile-draft", type=Path)
+    parser.add_argument("--product-type", choices=("用药", "器械"), default="用药")
+    parser.add_argument("--company")
+    parser.add_argument("--product")
     args = parser.parse_args()
 
     source = Path(args.source).expanduser().resolve()
     output = Path(args.output).expanduser().resolve()
+    if args.profile_draft:
+        if not (args.company or "").strip() or not (args.product or "").strip():
+            parser.error("生成用药配置草稿需要 --company 和 --product")
+        draft = args.profile_draft.expanduser().resolve()
+        if draft in (source, output) or draft.exists():
+            parser.error("请在新任务目录创建配置，不能覆盖已有文件")
+    if output == source:
+        parser.error("提取结果不能覆盖依据文件")
     if not source.is_file():
         raise FileNotFoundError(source)
 
-    workbook = openpyxl.load_workbook(source, read_only=True, data_only=True)
+    workbook = openpyxl.load_workbook(source, read_only=True, data_only=True, keep_links=False)
     sheet = workbook.worksheets[0]
     rows = sheet.iter_rows(values_only=True)
     try:
@@ -119,10 +193,12 @@ def main():
 
     patients = []
     seen = set()
+    # Keep the layout header, but exclude link values even when deciding whether a row is empty.
+    columns = [(i, name) for i, name in enumerate(headers) if name != "方案链接"]
     for values in rows:
-        if not any(value is not None for value in values):
+        row = {name: values[i] for i, name in columns}
+        if not any(value is not None for value in row.values()):
             continue
-        row = dict(zip(headers, values))
         userid = as_text(row["患者唯一标识"])
         if not userid:
             raise ValueError("发现空userid")
@@ -203,7 +279,43 @@ def main():
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(payload["summary"], ensure_ascii=False))
+    summary = dict(payload["summary"])
+    if args.profile_draft:
+        draft.parent.mkdir(parents=True, exist_ok=True)
+        profile = monthly_draft(payload, args.company, args.product, args.product_type)
+        with draft.open("x", encoding="utf-8") as stream:
+            json.dump(profile, stream, ensure_ascii=False, indent=2)
+        summary["researchTasks"] = research_tasks(profile)
+        source_type = payload["combinedMedicationSource"]
+        effective_source = effective_combined_medication_source(
+            source_type, patients, args.company.strip(), args.product_type, args.product.strip(),
+        )
+        if effective_source != source_type:
+            summary["researchTasks"]["constraints"] = (
+                "整批厂家列仅登记当前器械，归入耗材名称，联合用药独立生成；"
+                "器械演示每人须有1至5种有依据的出院后疾病治疗药，保留过敏禁忌检查。"
+            )
+        if args.product_type == "器械":
+            tasks = summary["researchTasks"]
+            tasks["deviceResearch"] = {
+                "medicationSource": effective_source,
+                "product": "查器械注册范围与使用阶段；仅用于耗材和术式核对",
+                "plans": [
+                    {
+                        "planId": plan_id, "disease": disease,
+                        "count": summary["diseaseCounts"][disease],
+                        "surgery": "查适用术式，补齐实际规则或术式情景、前提和理由",
+                        "medications": ("查固定品种的出院适用性，不增减药品"
+                                        if effective_source == "关联厂家用药"
+                                        else "按病种和术式查出院后康复指征及可联用候选，"
+                                             "包括有续治指征的抗菌药和有联用依据的额外镇痛药；"
+                                             "逐药查说明书并保留启用条件"),
+                    }
+                    for plan_id, diseases in tasks["plans"].items() for disease in diseases
+                ],
+                "next": "立即查阅正文并回填全部病种，未检索或解析失败须继续补查。完成后用 --workbooks-dir 生成并校验两表。",
+            }
+    print(json.dumps(summary, ensure_ascii=False))
 
 
 if __name__ == "__main__":

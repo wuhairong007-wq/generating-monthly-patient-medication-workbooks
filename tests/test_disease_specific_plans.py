@@ -148,6 +148,16 @@ def profile(plans, **overrides):
 
 
 class DiseaseSpecificPlansTest(unittest.TestCase):
+    def test_all_disease_gaps_and_overlaps_reported_together(self):
+        plans = [disease_plan("first", ["甲", "乙"], []), disease_plan("second", ["甲"], [])]
+        people = [patient(f"private-{i}", name) for i, name in enumerate(["甲", "乙", "丙", "丙", "丁"])]
+        result, payload = self.run_generator(people, profile(plans))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(payload)
+        for text in ("唯一匹配1人", "甲（1人）", "丙（2人）", "丁（1人）", "first、second"):
+            self.assertIn(text, result.stderr)
+        self.assertNotIn("private-", result.stderr)
+
     def run_generator(self, patients, product_profile, *, search_enabled=False):
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)

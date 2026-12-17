@@ -112,7 +112,8 @@ def read_source(path):
     for excel_row, values in enumerate(raw_rows[header_index + 1 :], start=header_index + 2):
         if not any(value not in (None, "") for value in values):
             continue
-        record = {header: clean(values[index]) if index < len(values) else "" for index, header in enumerate(headers) if header}
+        record = {header: clean(values[index]) if index < len(values) else ""
+                  for index, header in enumerate(headers) if header and header != "方案链接"}
         record["_sourceRow"] = excel_row
         if role == "patients":
             record["_sourceTitle"] = " ".join(clean(cell) for row in raw_rows[:header_index] for cell in row if cell)

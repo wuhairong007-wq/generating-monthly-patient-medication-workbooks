@@ -172,9 +172,10 @@ def parse_source_page(html, source_url, source_title, disease):
     return [candidate], [], "parsed"
 
 
-def search_candidates(product_name, disease, opener=None, timeout=15, max_results=8):
+def search_candidates(product_name, disease, opener=None, timeout=15, max_results=8, *, query=None):
     opener = opener or _default_opener
-    query = f'"{product_name}" "{disease}" 药品名称 规格 每次用量 用法'
+    if query is None:
+        query = f'"{product_name}" "{disease}" 药品名称 规格 每次用量 用法'
     search_urls = [
         f"https://www.bing.com/search?q={quote_plus(query)}",
         f"https://html.duckduckgo.com/html/?q={quote_plus(query)}",

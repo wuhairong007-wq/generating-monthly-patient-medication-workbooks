@@ -24,7 +24,22 @@ class SkillContractTest(unittest.TestCase):
 
     def test_skill_declares_semantic_version(self):
         frontmatter = self.skill.split("---", 2)[1]
-        self.assertIn('version: "1.24.5"', frontmatter)
+        self.assertIn('version: "1.25.2"', frontmatter)
+
+    def test_similar_diagnoses_can_route_as_audited_demo_scenarios(self):
+        for document in (self.skill, self.contract, self.clinical_rules):
+            self.assertIn("相近诊断", document)
+            self.assertIn("medicationScenario.assumptions", document)
+            self.assertIn("不得伪装成直接疾病依据", document)
+            self.assertTrue("安全冲突" in document or "已知安全限制" in document
+                            or "过敏、禁忌" in document)
+        self.assertIn("不得用情景覆盖", self.clinical_rules)
+
+    def test_demo_research_belongs_to_assistant(self):
+        for document in (self.skill, self.contract, self.clinical_rules):
+            self.assertIn("系统演示", document)
+            self.assertIn("researchTasks", document)
+            self.assertIn("mg/kg", document)
 
     def test_summary_plan_omits_conditional_notes_without_changing_dosing(self):
         for document in (self.skill, self.contract, self.clinical_rules):

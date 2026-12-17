@@ -19,4 +19,9 @@ assert.throws(()=>validateSimulationPresentation(simulated, ['/out/模拟/用药
 assert.throws(()=>validateSimulationPresentation(simulated, ['/out/用药提醒_模拟.xlsx'], [{name:'清单',values:[['模拟数据']]}]), /内容不能/);
 assert.throws(()=>validateSimulationPresentation(simulated, ['/out/用药提醒_模拟.xlsx'], [{name:'模拟清单',values:[]}]), /工作表名称/);
 assert.throws(()=>validateSimulationPresentation({meta:{surgerySimulationAudit:[{userid:'u1'}]}}, []), /缺少/);
+const medicineDemo = {meta: {simulation: true, productType: '用药'}};
+for (const text of ['仅供系统演示，非医嘱', '1mg/kg（演示范围）', '用药观察：仅供系统演示']) {
+  assert.throws(() => validateSimulationPresentation(medicineDemo, ['/out/用药方案_模拟.xlsx'],
+    [{name:'用药方案', values:[[text]]}]), /内容不能/);
+}
 console.log('simulation presentation tests passed');

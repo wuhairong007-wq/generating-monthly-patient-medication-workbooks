@@ -1,5 +1,6 @@
 import copy
 import unittest
+from unittest.mock import patch
 
 import test_device_medication_minimums as devices
 import test_disease_specific_plans as helpers
@@ -10,6 +11,33 @@ from generate_payload import maybe_search_and_extend_profile
 class DeviceDischargeMedicationsTest(unittest.TestCase):
     run_generator = helpers.DiseaseSpecificPlansTest.run_generator
     spec = devices.DeviceMedicationMinimumsTest.spec
+
+    def test_later_allergy_is_searched_without_changing_unaffected_patient(self):
+        spec = self.spec(3)
+        patients = [patient('first', '腹腔粘连'), patient('second', '腹腔粘连', allergy='测试药1过敏')]
+        candidate = discharge_medication('补查药')
+        candidate['evidence'][0]['url'] = 'https://www.nhc.gov.cn/test'
+        with patch('generate_payload.search_candidates', side_effect=[
+            TimeoutError('timeout'), {'status': 'success', 'candidates': [candidate]},
+        ]) as search:
+            updated, audit = maybe_search_and_extend_profile(spec, patients)
+        self.assertEqual(search.call_count, 2)
+        self.assertEqual(updated, spec)
+        self.assertEqual(audit[0]['affectedCount'], 1)
+        self.assertEqual(audit[0]['reviewCandidates'], [candidate])
+        self.assertTrue(all('腹腔粘连' in q and spec['productName'] not in q for q in audit[0]['queries']))
+
+    def test_shared_device_plan_researches_both_diseases_and_keeps_search_status(self):
+        spec = self.spec(2)
+        spec['diseasePlans'][0]['when'] = {'diseaseEqualsAny': ['甲病', '乙病']}
+        patients = [patient('1', '甲病'), patient('2', '乙病'), patient('3', '乙病')]
+        with patch('generate_payload.search_candidates', side_effect=[
+            {'status': 'no_results', 'errors': ['无可用来源']}, {'status': 'no_results'},
+            TimeoutError('timeout'), TimeoutError('timeout'),
+        ]):
+            _, audit = maybe_search_and_extend_profile(spec, patients)
+        self.assertEqual([(r['disease'], r['affectedCount'], r['status']) for r in audit],
+                         [('甲病', 1, 'no_results'), ('乙病', 2, 'error')])
 
     def test_device_requires_explicit_discharge_stage_and_rationale(self):
         for field, value in [

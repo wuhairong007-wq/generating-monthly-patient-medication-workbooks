@@ -12,10 +12,14 @@ from test_disease_specific_plans import (
 
 
 class FixedSourceMedicationsTest(unittest.TestCase):
-    def run_fixed(self, source, *, allergy="无", candidates=None, product_type="用药"):
+    def run_fixed(self, source, *, allergy="无", candidates=None, product_type="用药",
+                  company=None, second_source=None, search="1"):
         person = patient("u1", "测试疾病", allergy=allergy)
         person["sourceCombinedMedication"] = source
-        data = extracted([person])
+        people = [person]
+        if second_source is not None:
+            people.append(dict(person, userid="u2", sequence=2, sourceCombinedMedication=second_source))
+        data = extracted(people)
         data["combinedMedicationSource"] = "关联厂家用药"
         candidates = candidates if candidates is not None else [
             medication("疾病药A"), medication("疾病药B"),
@@ -24,7 +28,10 @@ class FixedSourceMedicationsTest(unittest.TestCase):
             group(f"组{index}", [item]) for index, item in enumerate(candidates)
         ])
         product = profile([plan], productType=product_type)
+        if company is not None:
+            product["companyName"] = company
         if product_type == "器械":
+            product.pop("baseMedication", None)
             product["surgeryRules"] = [{
                 "when": {"diseaseEqualsAny": ["测试疾病"]}, "surgeryName": "测试手术",
             }]
@@ -36,7 +43,7 @@ class FixedSourceMedicationsTest(unittest.TestCase):
                 sys.executable, str(SCRIPT), "--patients", str(folder / "patients.json"),
                 "--profile", str(folder / "profile.json"),
                 "--output", str(folder / "payload.json"),
-            ], capture_output=True, text=True, env={**os.environ, "AUTO_MEDICATION_SEARCH": "1"})
+            ], capture_output=True, text=True, env={**os.environ, "AUTO_MEDICATION_SEARCH": search})
             output = folder / "payload.json"
             return result, json.loads(output.read_text()) if output.exists() else None
 
@@ -114,6 +121,32 @@ class FixedSourceMedicationsTest(unittest.TestCase):
         self.assertIn("u1", result.stderr)
         self.assertIn("测试药0", result.stderr)
         self.assertIn("出院后", result.stderr)
+
+    def test_device_only_batch_routes_to_consumable_and_generates_medications(self):
+        company = "商联医药(河南)有限公司（器械）"
+        candidates = [discharge_medication(f"测试药{i}") for i in range(3)]
+        result, output = self.run_fixed(
+            "  测试产品  ", candidates=candidates, product_type="器械", company=company,
+            second_source="测试产品", search="0",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output["meta"]["consumableName"], "测试产品")
+        self.assertEqual(output["meta"]["combinedMedicationSource"], "generated")
+        self.assertEqual(output["patients"][0]["sourceCombinedMedication"], "  测试产品  ")
+        for record in output["records"]:
+            self.assertEqual(record["combinedMedication"], ["测试药0", "测试药1", "测试药2"])
+            self.assertNotIn("测试产品", record["prescriptionList"])
+
+        for second_source, eligible in [
+            ("测试产品", candidates[:2]),
+            ("测试药0、测试药1、测试药2", candidates),
+        ]:
+            result, output = self.run_fixed(
+                "测试产品", candidates=eligible, product_type="器械", company=company,
+                second_source=second_source, search="0",
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIsNone(output)
 
 
 if __name__ == "__main__":

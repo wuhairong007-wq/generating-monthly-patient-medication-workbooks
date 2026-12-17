@@ -172,6 +172,17 @@ assert.throws(() => validateMedicationMinimums(payload({
   minimumsByUserid:{combined:1,disease:1,rationale:"测试降级"},
 })), /器械.*至少3/);
 
+for (const count of [0, 1, 2, 5, 6]) {
+  const names = Array.from({ length: count }, (_, index) => `药${index}`);
+  const demo = payload({ productType: "器械", combinedMedication: names, diseaseMedicationNames: names });
+  Object.assign(demo.meta, { simulation: true, allowSimulation: true });
+  if (count === 0 || count === 6) {
+    assert.throws(() => validateMedicationMinimums(demo), count === 0 ? /至少需要1/ : /不能超过5/);
+  } else {
+    assert.doesNotThrow(() => validateMedicationMinimums(demo));
+  }
+}
+
 const exactPayload = medicationPlanPayload();
 assert.doesNotThrow(() => validateMedicationPlanFields(exactPayload));
 assert.equal(

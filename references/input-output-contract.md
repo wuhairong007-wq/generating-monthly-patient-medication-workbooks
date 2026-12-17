@@ -20,6 +20,8 @@
 
 ### 13 列用药提醒表
 
+以下所有 13～18 列提醒表的 `方案链接` 仅参与表头匹配。忽略单元格内容，包括文本、公式和超链接目标；不检查是否为空、有效或可访问，不提取到患者记录、产品配置或检索请求。仅该列有值的空行不算患者。输出模板仍保留原列位置，不从源表复制链接。
+
 `序号、患者唯一标识、姓名、性别、年龄、疾病、既往过敏史、联合用药、用药方案确认时间、用药方案、用药周期、方案链接、本月是否发生不良反应（AE）`
 
 ### 14 列用药提醒表（兼容输入）
@@ -52,7 +54,7 @@
 
 生成器将该来源标记保存至 `meta.combinedMedicationSource` 并透传 `patients[].sourceCombinedMedication`。关联厂家用药限定全部方案的药品品种和顺序：用药方案、处方和逐药明细必须与源列一致，列一种只生成一种，列多种逐一生成。内部按括号外的顿号、逗号、分号或换行解析，M列原文保持不变；逐药精确匹配当前患者疾病profile的 `drugName`，不猜测商品名/通用名。空值、重复品种、括号不匹配、药名未知、匹配不唯一或缺少给药依据时停止并报告userid，不补药、不跳过患者。源值不是临床证据，仅限定提醒涉及的品种，剂量、频次、疗程及注意事项仍需说明书/指南和患者资料支持。不得据此认定完整治疗或已开立医嘱。
 
-此模式跳过自动配药、候选检索扩充及用药类默认数量/产品首项要求，不强插当前产品、不为去重换药。内部 `records[].combinedMedication` 必须等于解析后的源药名列表，处方、用药方案、逐药明细严格保持同样品种和顺序；构建器及最终验证器均核对实际工作簿。过敏、禁忌、给药及器械至少3种疾病治疗药的校验不放宽；冲突药物直接停止，不擅自替换。逐药注意事项注明仅针对所列药品生成提醒，不代表完整治疗方案，需经医师或药师审核。下文自动选药及用药类最低数量规则仅适用于 `generated` 来源；缺少来源标记的旧payload按 `generated` 处理，旧 `手术方案` 不沿用。
+此模式跳过自动配药、候选检索扩充及用药类默认数量/产品首项要求，不强插当前产品、不为去重换药。内部 `records[].combinedMedication` 必须等于解析后的源药名列表，处方、用药方案、逐药明细严格保持同样品种和顺序；构建器及最终验证器均核对实际工作簿。过敏、禁忌、给药及器械按模式执行的疾病治疗药数量校验不放宽；冲突药物直接停止，不擅自替换。逐药注意事项注明仅针对所列药品生成提醒，不代表完整治疗方案，需经医师或药师审核。下文自动选药及用药类最低数量规则仅适用于 `generated` 来源；缺少来源标记的旧payload按 `generated` 处理，旧 `手术方案` 不沿用。
 
 `患者唯一标识` 作为 userid。空值或重复值直接停止；不要修复、补齐、转号或去重。
 
@@ -167,7 +169,9 @@ schema v2 不得包含顶层 `baseCompanions` 或 `conditionalGroups`。疾病�
 
 器械 profile 的 `surgeryRules` 结构：
 
-器械疾病方案的 `minimumCombinedMedicationCount` 和 `minimumDiseaseMedicationCount` 默认均为3，必须满足 `3 <= minimumDiseaseMedicationCount <= minimumCombinedMedicationCount <= 5`。每位患者至少3种不同的出院后康复用药，与当前疾病直接相关；器械本身不可列入 `combinedMedication` 或计数。较低配置直接拒绝，`medicationCountRationale`、`allowProductOnly` 和模拟模式均不能绕过器械门槛。生成器、工作簿构建器和最终验证器使用同一患者级数量要求。
+`companyName=商联医药(河南)有限公司（器械）` 且整批 `sourceCombinedMedication` 去除首尾空白后逐行精确等于当前 `productName` 时，该厂家列只登记耗材。提取结果保留来源和原值，payload 的 `meta.combinedMedicationSource` 改用 `generated`，提醒表 L 列填写耗材，M 列及逐药方案使用独立生成的出院后药品。混填、空值或其他公司不触发此例外；下述出院后安全校验及最低药品数不变。
+
+器械演示的 `minimumCombinedMedicationCount` 和 `minimumDiseaseMedicationCount` 默认均为1，须满足 `1 <= minimumDiseaseMedicationCount <= minimumCombinedMedicationCount <= 5`。真实模式（`allowSimulation: false`）默认均为3，两个门槛均不得低于3。每位患者须有与当前疾病直接相关、有出院后依据的不同药品，联合用药实际总数不得超过5种。器械不列入 `combinedMedication` 或计数，直接产品辅助品不计入疾病治疗药数。生成器在器械 payload 写入 `meta.allowSimulation`，构建器和最终验证器据此与患者级门槛独立校验；没有该标记的旧 payload 以3为最低值。`allowProductOnly` 不绕过门槛。
 
 器械流程所有候选药在原有给药字段之外，必须提供 `careStage: "postDischarge"`、非空字符串 `dischargeRationale` 和非空 `evidence` 数组；每条依据的 `title`、`url`、`scope` 均为非空字符串，内容须支持当前疾病在出院后使用该具体给药方案。每个 `regimenVariants` 变体必须独立提供上述字段，不从基础药物继承出院后适用理由和依据。仅住院或术中适用的药品不能用于填充清单；不能从术式或剂型推断出院适用性。具体医学判断见临床生成规则“器械出院后康复用药”。
 
@@ -195,6 +199,16 @@ schema v2 不得包含顶层 `baseCompanions` 或 `conditionalGroups`。疾病�
 
 ### 用药资料情景契约
 
+月度用药默认用于系统演示。四项参数齐备后无需再次确认。重跑时在新目录重新提取，以当前源表为准，不用旧批次的差异或已解决的冲突要求用户确认。带 `--profile-draft` 时提取器在标准输出附加 `researchTasks`，列出本地待查药品、六项给药字段、四项注意事项和疾病规则。AI 只用规范化的药品名、病名等公开词汇发起检索，按[系统演示取值](clinical-generation-rules.md#系统演示取值)完成第 4～6 步。用户无需提供临床确认材料。缺少体重时允许保留有出处的单位体重用量范围（如 `mg/kg`）。演示取值写入 `baseMedication` 或对应药品，取值理由记入情景，不能将假设冒充 `evidence[].regimen`。生成器保留 `meta.evidence` 与按规则 ID 索引的 `meta.medicationResearchByPlan`。`searchEnabled` 和 `searchAudit` 仅描述脚本扩充候选药的检索。仅在两份文件名中标注 `_模拟`。工作表名称、标题、单元格、批注和备注不得含演示、模拟或非医嘱标记。`singleDose` 只保留用量、单位和必要的用药条件，提醒汇总沿用同一规则。
+
+演示模式中的产品适应证与源疾病名称相近但不完全相同时，按[相近诊断的演示情景](clinical-generation-rules.md#相近诊断的演示情景)为每个原病名建立唯一规则。资料只支持产品适应证时，`evidence[].scope` 如实描述其适应证；诊断关联只能作为 `medicationScenario.assumptions` 和 `rationale` 中的演示外推，不得伪装成直接疾病依据或患者病史。此情景不放宽药品过敏、禁忌及其他已知安全限制。
+
+月度用药草稿已设 `simulation: true`、`allowSimulation: true`、`allowMedicationSimulation: true`。关联厂家全批固定当前单品种时，草稿逐病种预置条件性假设；助手须按实际适用范围核对并补充各组依据和理由。默认将完整参数一次写入 `baseMedication`，各病种独立匹配后共用，不需要逐人填写。原有 `baseMedication.when` 搭配同名候选药的条件配置继续有效。
+
+同一批查证资料中已结构化记录给药参数时，允许在顶层 `evidence` 的一条来源内附 `regimen`，供上述固定单品种情景直接使用。来源包含非空 `title`、`url`、`scope`；`regimen` 仅包含 `specification`、`singleDose`、`route`、`frequency`、`medicationTime` 五个非空字符串和正整数 `treatmentDays`。`baseMedication` 仍提供药名、四项注意事项和安全筛选；其中已填的给药参数须和共享依据一致。无需另设运行模式，不向用户索要配置。
+
+每个 `diseasePlans[].evidence` 可用相同结构给出一套完整的病种专属 `regimen`，仅在该规则内整套替代共享参数，不跨来源拼凑。每层只选一套；适用范围、注意事项或过敏排除不同且无法共享时使用原有条件配置。结构化参数不与 `baseMedication.when`、`regimenVariants` 或候选药组混用；病种专属参数与年龄剂量调整并存时按年龄拆分互斥规则。真实记录、器械或非固定当前单品种不使用此简写。脚本只解析本次显式记录的参数，不从引用文本、病名、假设或其他批次推导剂量。
+
 月度流程的情景补全同时适用于 `产品类型=用药` 和 `产品类型=器械`，含关联厂家固定品种来源，不限于出院康复。默认按已授权的AI情景补全继续，用户要求真实记录时除外；先根据患者疾病和说明书/指南完善全部给药字段及依据，再在 profile 设置 `allowMedicationSimulation: true`，并在需要补全的相应疾病方案添加：
 
 ```json
@@ -206,9 +220,9 @@ schema v2 不得包含顶层 `baseCompanions` 或 `conditionalGroups`。疾病�
 }
 ```
 
-生成器要求显式开启用药情景，且 `allowSimulation` 不为 `false`；文件名含“模拟”不代替此配置，也不构成给药依据。缺少假设或理由时拒绝；`specification`、`singleDose`、`route`、`frequency`、`medicationTime`、正整数 `treatmentDays`、四项注意事项及药品依据仍须完整。情景不绕过过敏、禁忌或关键给药条件，不能任意猜填剂量/疗程；出院依据及3～5种药物门槛仅适用于器械。用药产品关联厂家来源列一种只生成一种，不自动补足3种、不为去重轮换剂量。
+生成器要求显式开启用药情景，且 `allowSimulation` 不为 `false`；文件名含“模拟”不代替此配置，也不构成给药依据。缺少假设或理由时拒绝；`specification`、`singleDose`、`route`、`frequency`、`medicationTime`、正整数 `treatmentDays`、四项注意事项及药品依据仍须完整。情景不绕过过敏、禁忌或关键给药条件，不能任意猜填剂量/疗程；器械仍校验出院依据及对应模式的数量门槛。用药产品关联厂家来源列一种只生成一种，不自动补足3种、不为去重轮换剂量。
 
-逐患者记录 `meta.medicationSimulationAudit`，每项包含 `userid`、`disease`、`planId`、`drugNames`、`assumptions`、`rationale`，并自动设置 `meta.simulation: true`。内部情景不合并进患者原始字段，不改写 userid、疾病、人口学资料、过敏史、来源三列或源确认时间，不新增Excel列；最终文件内容不出现“模拟”，文件名和交付说明保留情景性质。真实记录模式设置 `allowSimulation: false`，禁止使用假设补全；缺少实际处方事实时要求补充。
+逐患者记录 `meta.medicationSimulationAudit`，每项包含 `userid`、`disease`、`planId`、`drugNames`、`assumptions`、`rationale`，并自动设置 `meta.simulation: true`。用药类厂家仅列当前产品时，审计项的 `regimen` 保存应用病种及年龄规则后的六项实际输出参数。内部情景不合并进患者原始字段，不改写 userid、疾病、人口学资料、过敏史、来源三列或源确认时间，不新增Excel列；最终文件内容不出现“模拟”，文件名和交付说明保留情景性质。真实记录模式设置 `allowSimulation: false`，禁止使用假设补全；缺少实际处方事实时要求补充。
 
 ## Payload
 
@@ -247,7 +261,7 @@ payload `meta` 必须包含非空 `companyName` 和 `consumableName`。当 `comp
 
 用药 payload 的 `meta` 必须包含兼容默认值 `minimumCombinedMedicationCount: 3`、`minimumDiseaseMedicationCount: 2`、`minimumUniqueMedicationPlanCount`、`uniqueMedicationPlanCount` 和 `diseaseMedicationNamesByUserid`。生成器还必须写入 `minimumCombinedMedicationCountByUserid` 、`minimumDiseaseMedicationCountByUserid` 和 `medicationCountRationaleByUserid`，以记录每位患者所匹配方案的实际门槛和降低门槛依据。构建器和最终验证器必须使用这些患者级值；映射缺失时回退到 3/2 兼容默认。其中去重目标按 `ceil(患者数/100)` 计算，仅作为推荐优先级；去重依据为药品、规格、剂量、频次、时段和疗程的完整给药方案。`meta` 还应记录 `uniqueMedicationPlanPriority`、`uniqueMedicationPlanTargetMet` 和 `uniqueMedicationPlanShortfall`。构建器和最终验证器必须重算实际去重数并校验元数据一致性，但不得因未达成推荐目标而失败。`diseaseMedicationNamesByUserid` 逐 userid 记录从当前患者唯一 `diseasePlan.medicationGroups` 选出的药名；复溶液、稀释液等直接产品辅助品不计入该映射。药品产品必须位于 `combinedMedication` 首项，且必须满足当前患者方案的最低疾病治疗药数，不得用无关药品补足。
 
-用药产品的每个 `diseasePlan` 可选声明 `minimumCombinedMedicationCount` 和 `minimumDiseaseMedicationCount`，二者必须满足 `minimumCombinedMedicationCount >= 1 + minimumDiseaseMedicationCount`。任一值低于默认值 3/2 时，必须提供非空 `medicationCountRationale`。器械采用上述3/3规则，不加算器械本身。
+用药产品的每个 `diseasePlan` 可选声明 `minimumCombinedMedicationCount` 和 `minimumDiseaseMedicationCount`，二者必须满足 `minimumCombinedMedicationCount >= 1 + minimumDiseaseMedicationCount`。任一值低于默认值 3/2 时，必须提供非空 `medicationCountRationale`。器械采用上述按模式划分的数量规则，不加算器械本身。
 
 当安全筛选后某个匹配疾病方案的疾病治疗药为 0 种时，生成器默认自动检索候选药；设置 `AUTO_MEDICATION_SEARCH=0` 可关闭。检索器只抓取 `nmpa.gov.cn`、`nhc.gov.cn`、`gov.cn`、`cma.org.cn`、`csu.org.cn` 等白名单来源页，不把搜索摘要、营销页或论坛作为依据。每个自动候选必须提供完整 `specification`、`singleDose`、`route`、`frequency`、`medicationTime` 和正整数 `treatmentDays`；候选字段不完整时仅记录在 `searchAudit` 并停止。`meta.searchAudit` 至少记录疾病方案、查询、来源 URL/标题、状态、候选数和错误信息；检索不能读取 13 列输入中的旧联合用药或用药方案文本。
 
@@ -312,7 +326,7 @@ payload 的 `meta.productName` 保存用户提供的产品名称。每条记录�
 
 症状描述不得包含当前产品信息（包括产品名称、商品名、规格等）；构建器和独立验证器必须拒绝症状描述中包含 `meta.productName` 的记录。轻度患者的“不良反应症状描述”“与用药关系分析”“处理措施”不得出现“人工核实”“人工复核”“人工确认”“人工审核”等人工核验措辞。所有严重程度的关系分析不得包含当前推广产品的正式名、商品名、简称、已知别名或产品回指文案，应使用“现有用药”“用药时间”等中性表达，且不得将用药与症状写成确定性因果关系。所有严重程度的症状描述、关系分析、处理措施、处理结果/转归和备注均不使用“待核对”“需核对”“待随访核实”“尚待确认”“尚不明确”“未提供”等核验占位文案。症状描述和处理措施可写观察项目、记录内容和评估建议，缺少症状事实时写“症状观察重点为……”；关系分析中“可能存在时间关联”“不能确认因果关系”等医学审慎判断保留。构建器和独立验证器检查五个文案字段，独立报告字段为 `narrativesExcludePendingVerificationWording`。不得虚构剂量、检查结果、确诊或已经发生的好转/痊愈，不得添加“结构化草案：”“人工审核草案：”等固定前缀。
 
-处理结果/转归仅使用患者 JSON 的可选字符串 `patients[].treatmentOutcome` 中已记录的实际结果，备注仅使用可选字符串 `patients[].remark` 中的事实记录。缺失、null 或空白时分别输出 `""`，不得用随访计划、推断或免责声明填充，不要求月度源 Excel 新增列。两列均禁止“是否出现”“有无”“可能好转”等不确定文案、“源表AE为‘否’”“原始Excel”“依据文件”等依赖文件说明和“非已证实事件”“尚未证实”等事件不确定说明；发现违规输入应报告 userid 和字段并停止，不删掉限定词后改成事实。实际记录如“休息后头晕减轻，复访时未再出现”或“处理后症状未缓解”可以保留。生成器、构建器和独立验证器通过 `scripts/adverse_reaction_factual_rules.json` 共用措辞规则。
+处理结果/转归优先使用患者 JSON 的可选字符串 `patients[].treatmentOutcome` 中已记录的实际结果，备注优先使用可选字符串 `patients[].remark` 中的事实记录。缺失、null 或空白时默认系统演示自动补全并记录 simulatedFields，真实模式报错，禁止交付空值，不得用随访计划、推断或免责声明填充，不要求月度源 Excel 新增列。两列均禁止“是否出现”“有无”“可能好转”等不确定文案、“源表AE为‘否’”“原始Excel”“依据文件”等依赖文件说明和“非已证实事件”“尚未证实”等事件不确定说明；发现违规输入应报告 userid 和字段并停止，不删掉限定词后改成事实。实际记录如“休息后头晕减轻，复访时未再出现”或“处理后症状未缓解”可以保留。生成器、构建器和独立验证器通过 `scripts/adverse_reaction_factual_rules.json` 共用措辞规则。
 
 
 ## 洞察报告与患者调研访谈

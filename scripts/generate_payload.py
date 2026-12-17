@@ -6,13 +6,17 @@ import json
 import math
 import os
 import re
+import subprocess
+import sys
+import tempfile
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from search_disease_medications import is_allowed_url, search_candidates
 from medication_fields import (
-    append_precaution_note, format_precautions, medication_plan_dose,
+    SPECIAL_DEVICE_COMPANY, append_precaution_note, effective_combined_medication_source,
+    format_precautions, medication_plan_dose,
     normalize_medication_time, precaution_sections,
 )
 
@@ -21,6 +25,7 @@ REQUIRED_MEDICATION_FIELDS = [
     "drugName", "specification", "singleDose", "route", "frequency",
     "medicationTime", "treatmentDays", "precautions",
 ]
+REGIMEN_FIELDS = ("specification", "singleDose", "route", "frequency", "medicationTime", "treatmentDays")
 ROUTE_WORDS = re.compile(r"口服|肌肉注射|肌内注射|静脉滴注|静脉注射|皮下注射")
 DOSAGE_FORM_SUFFIX = re.compile(
     r"(?:肠溶|缓释|控释|分散|咀嚼|阴道|泡腾|口崩|滴丸)?"
@@ -28,22 +33,29 @@ DOSAGE_FORM_SUFFIX = re.compile(
 )
 MIN_COMBINED_MEDICATION_COUNT = 3
 MIN_DISEASE_MEDICATION_COUNT = 2
-SPECIAL_DEVICE_COMPANY = "商联医药(河南)有限公司（器械）"
 UNCERTAIN_SURGERY = re.compile(r"待确认|待核实|待核对|待明确|待定|未详|不详|未明确|不明确|未确定|不确定|未核实|尚未核实|适用性不明|需确认|需核实|需明确|可能|疑似|暂不确定|无法确定")
 
 
-def disease_plan_minimums(plan, product_type="用药"):
+def device_medication_minimum(profile):
+    if profile.get("simulation") is True and profile.get("allowSimulation") is not False:
+        return 1
+    return 3
+
+
+def disease_plan_minimums(plan, profile):
     plan_id = str(plan.get("id", "")).strip() or "未命名疾病方案"
-    combined = plan.get("minimumCombinedMedicationCount", MIN_COMBINED_MEDICATION_COUNT)
-    device = product_type == "器械"
-    disease = plan.get("minimumDiseaseMedicationCount", 3 if device else MIN_DISEASE_MEDICATION_COUNT)
+    device = profile.get("productType") == "器械"
+    combined_default = device_medication_minimum(profile) if device else MIN_COMBINED_MEDICATION_COUNT
+    disease_default = combined_default if device else MIN_DISEASE_MEDICATION_COUNT
+    combined = plan.get("minimumCombinedMedicationCount", combined_default)
+    disease = plan.get("minimumDiseaseMedicationCount", disease_default)
     if not isinstance(combined, int) or not 1 <= combined <= 5:
         raise ValueError(f"{plan_id}的minimumCombinedMedicationCount必须为1至5的整数")
     if not isinstance(disease, int) or not 0 <= disease <= (5 if device else 4):
         raise ValueError(f"{plan_id}的minimumDiseaseMedicationCount超出合法整数范围")
     if device:
-        if combined < 3 or disease < 3:
-            raise ValueError(f"{plan_id}器械联合用药及疾病治疗药均至少3种，器械不计入药品数")
+        if type(combined) is not int or type(disease) is not int or combined < combined_default or disease < disease_default:
+            raise ValueError(f"{plan_id}器械联合用药及疾病治疗药均至少{disease_default}种，且数量须为整数，器械不计入药品数")
         if combined < disease:
             raise ValueError(f"{plan_id}器械总用药最低数量不能小于疾病治疗药数量")
         return combined, disease
@@ -106,6 +118,10 @@ def matches(patient, conditions):
     return all(checks) if checks else True
 
 
+def missing_fields(item, fields):
+    return [field for field in fields if item.get(field) is None or not str(item[field]).strip()]
+
+
 def validated_medication(raw, patient):
     medication = dict(raw)
     observation_notes = []
@@ -124,9 +140,9 @@ def validated_medication(raw, patient):
     medication.pop("rationale", None)
     medication.pop("diseaseRationale", None)
     medication.pop("evidence", None)
-    for field in REQUIRED_MEDICATION_FIELDS:
-        if field not in medication or medication[field] in (None, ""):
-            raise ValueError(f'{patient["userid"]}药品{medication.get("drugName", "")}缺少{field}')
+    missing = missing_fields(medication, REQUIRED_MEDICATION_FIELDS)
+    if missing:
+        raise ValueError(f'{patient["userid"]}药品{medication.get("drugName", "")}缺少{"、".join(missing)}')
     if "displayName" in medication:
         if not isinstance(medication["displayName"], str) or not medication["displayName"].strip():
             raise ValueError(
@@ -139,7 +155,7 @@ def validated_medication(raw, patient):
         raise ValueError(f'{medication["drugName"]}频次必须为每日N次')
     if ROUTE_WORDS.search(str(medication["medicationTime"])):
         raise ValueError(f'{medication["drugName"]}用药时间混入给药途径')
-    if not isinstance(medication["treatmentDays"], int) or medication["treatmentDays"] <= 0:
+    if type(medication["treatmentDays"]) is not int or medication["treatmentDays"] <= 0:
         raise ValueError(f'{medication["drugName"]}疗程天数必须为正整数')
     context = f'{patient["userid"]}药品{medication["drugName"]}'
     sections = precaution_sections(medication["precautions"], context)
@@ -336,6 +352,8 @@ def validate_profile(profile):
 
     plan_ids = []
     for plan in plans:
+        if "_resolvedMedication" in plan:
+            raise ValueError("疾病方案不允许预置内部字段_resolvedMedication")
         plan_id = str(plan.get("id", "")).strip()
         if not plan_id:
             raise ValueError("疾病方案id不能为空")
@@ -347,7 +365,7 @@ def validate_profile(profile):
             raise ValueError(f"{plan_id}疾病方案缺少权威依据")
         if not isinstance(plan.get("allowProductOnly"), bool):
             raise ValueError(f"{plan_id}必须显式设置allowProductOnly")
-        disease_plan_minimums(plan, profile.get("productType", "用药"))
+        disease_plan_minimums(plan, profile)
         if not isinstance(plan.get("medicationGroups", []), list):
             raise ValueError(f"{plan_id}的medicationGroups必须为数组")
         for group in plan.get("medicationGroups", []):
@@ -479,10 +497,66 @@ def source_medication_names(patient):
     return names
 
 
-def fixed_source_medications(profile, disease_plan, patient):
+def evidence_regimen(evidence, context):
+    """Only an explicitly selected, complete regimen can supply clinical values."""
+    if not isinstance(evidence, list):
+        return None
+    selected = [entry for entry in evidence if isinstance(entry, dict) and "regimen" in entry]
+    if not selected:
+        return None
+    if len(selected) != 1:
+        raise ValueError(f"{context}有多个给药方案，需按适用范围拆分，不能自动选择")
+    entry = selected[0]
+    if not all(isinstance(entry.get(k), str) and entry[k].strip() for k in ("title", "url", "scope")):
+        raise ValueError(f"{context}给药依据须包含title、url、scope")
+    regimen = entry["regimen"]
+    if not isinstance(regimen, dict) or set(regimen) - set(REGIMEN_FIELDS):
+        raise ValueError(f"{context}的regimen仅允许六项给药字段")
+    missing = missing_fields(regimen, REGIMEN_FIELDS)
+    if missing:
+        raise ValueError(f'{context}的regimen缺少{"、".join(missing)}，不能拼接不同方案')
+    if not all(isinstance(regimen[k], str) for k in REGIMEN_FIELDS if k != "treatmentDays"):
+        raise ValueError(f"{context}的regimen除疗程天数外须为非空文本")
+    if type(regimen["treatmentDays"]) is not int or regimen["treatmentDays"] <= 0:
+        raise ValueError(f"{context}的regimen疗程天数必须为正整数")
+    return regimen
+
+
+def resolve_monthly_regimens(profile, patients, fixed_source):
+    """Compile this batch's shared and disease-specific regimens before patient matching."""
+    common = evidence_regimen(profile["evidence"], "baseMedication")
+    specific = {plan["id"]: regimen for plan in profile["diseasePlans"]
+                if (regimen := evidence_regimen(plan["evidence"], plan["id"])) is not None}
+    if not common and not specific:
+        return {}
+    if (not fixed_source or profile.get("productType") != "用药"
+            or not all(profile.get(key) is True for key in ("simulation", "allowSimulation", "allowMedicationSimulation"))
+            or any(p["sourceCombinedMedication"].strip() != profile["productName"] for p in patients)):
+        raise ValueError("依据中的regimen仅适用于关联厂家固定当前单品种的用药情景")
+    base = profile["baseMedication"]
+    if base.get("when") or base.get("regimenVariants") or any(p.get("medicationGroups") for p in profile["diseasePlans"]):
+        raise ValueError("结构化regimen不能和条件基础药、轮换变体或候选药组混用")
+    if specific and any("singleDose" in rule for rule in base.get("ageDoseRules", [])):
+        raise ValueError("病种独立regimen与年龄剂量规则并存，请按年龄拆分适用范围")
+    if common:
+        missing = missing_fields(base, REGIMEN_FIELDS)
+        conflicts = [k for k in REGIMEN_FIELDS if k not in missing and base[k] != common[k]]
+        if conflicts:
+            raise ValueError(f'baseMedication与选定依据冲突：{"、".join(conflicts)}')
+    resolved = {}
+    for plan in profile["diseasePlans"]:
+        if not plan.get("medicationScenario"):
+            raise ValueError(f'{plan["id"]}缺少用药情景 medicationScenario')
+        regimen = specific.get(plan["id"], common)
+        if regimen:
+            resolved[plan["id"]] = {**base, **regimen}
+    return resolved
+
+
+def fixed_source_medications(profile, disease_plan, patient, resolved=None):
     candidates = []
     if profile.get("baseMedication"):
-        candidates.append(profile["baseMedication"])
+        candidates.append((resolved or {}).get(disease_plan["id"], profile["baseMedication"]))
     candidates.extend(profile.get("directProductAdjuncts", []))
     for group in disease_plan.get("medicationGroups", []):
         if matches(patient, group.get("when", {})):
@@ -534,6 +608,61 @@ def _valid_search_candidate(candidate, product_type="用药"):
     )
 
 
+def device_search_candidates(product_name, disease):
+    # Discharge references need not mention the device used during surgery.
+    result = {"candidates": [], "incompleteCandidates": [], "sources": [], "errors": [], "queries": []}
+    statuses = []
+    for terms in ("术后 出院用药 康复 指南", "出院后 药物治疗 用法用量 说明书"):
+        query = f'"{disease}" {terms}'
+        result["queries"].append(query)
+        try:
+            response = search_candidates(product_name, disease, query=query)
+        except Exception as exc:
+            response = {"status": "error", "errors": [str(exc)]}
+        statuses.append(response.get("status", "error"))
+        for key in ("candidates", "incompleteCandidates", "sources", "errors"):
+            result[key].extend(response.get(key, []))
+    if result["candidates"]:
+        result["status"] = "success"
+    elif result["incompleteCandidates"] or "incomplete" in statuses:
+        result["status"] = "incomplete"
+    else:
+        result["status"] = "error" if "error" in statuses else "no_results"
+    return result
+
+
+def device_group_gap(profile, plan, patient):
+    _, minimum = disease_plan_minimums(plan, profile)
+    try:
+        groups = safe_group_alternatives(plan, patient)
+    except ValueError as exc:
+        return str(exc).removeprefix(str(patient["userid"]))
+    names = {item["drugName"] for _, alternatives in groups for item in alternatives}
+    available = min(len(groups), len(names))
+    if available < minimum:
+        return f"筛选后至多{available}种疾病治疗药，至少需要{minimum}种"
+    return None
+
+
+def device_draft_gaps(profile):
+    gaps = [] if profile.get("evidence") else ["器械适用范围依据"]
+    for plan in profile.get("diseasePlans") or []:
+        missing = []
+        if not plan.get("evidence"):
+            missing.append("病种依据")
+        scenario = plan.get("medicationScenario") or {}
+        if not scenario.get("assumptions") or not scenario.get("rationale"):
+            missing.append("康复用药情景")
+        if missing and not plan.get("medicationGroups"):
+            missing.append("出院候选药组")
+        if missing:
+            gaps.append(f'{plan.get("id")}：{"、".join(missing)}')
+    for rule in profile.get("simulatedSurgeryRules", []):
+        if not rule.get("surgeryName") or not rule.get("assumptions") or not rule.get("rationale"):
+            gaps.append(f'{rule.get("when", {}).get("diseaseEqualsAny", [])}：术式情景')
+    return gaps
+
+
 def maybe_search_and_extend_profile(profile, patients, search_fn=None, audit_path=None):
     search_enabled = os.environ.get("AUTO_MEDICATION_SEARCH", "1") != "0"
     updated_profile = copy.deepcopy(profile)
@@ -542,17 +671,31 @@ def maybe_search_and_extend_profile(profile, patients, search_fn=None, audit_pat
         audit.append({"status": "disabled"})
         return updated_profile, audit
 
-    search_fn = search_fn or search_candidates
+    device = profile.get("productType") == "器械"
+    search_fn = search_fn or (device_search_candidates if device else search_candidates)
+    device_gaps = defaultdict(int)
+    plan_counts = defaultdict(int)
+    if device:
+        for person in patients:
+            plan = choose_disease_plan(updated_profile, person)
+            plan_counts[str(plan["id"])] += 1
+            if device_group_gap(updated_profile, plan, person):
+                device_gaps[(str(plan["id"]), person["disease"])] += 1
     searched_plans = set()
     for patient in patients:
         disease_plan = choose_disease_plan(updated_profile, patient)
         plan_id = str(disease_plan["id"])
-        if plan_id in searched_plans:
+        key = (plan_id, patient["disease"]) if device else plan_id
+        if key in searched_plans:
             continue
-        searched_plans.add(plan_id)
-        selected_groups = safe_group_alternatives(disease_plan, patient)
-        _, minimum_disease = disease_plan_minimums(disease_plan, profile.get("productType", "用药"))
-        if len(selected_groups) >= minimum_disease:
+        searched_plans.add(key)
+        if device:
+            needs_search = bool(device_gaps[key])
+        else:
+            selected_groups = safe_group_alternatives(disease_plan, patient)
+            _, minimum_disease = disease_plan_minimums(disease_plan, updated_profile)
+            needs_search = len(selected_groups) < minimum_disease
+        if not needs_search:
             audit.append({"planId": plan_id, "disease": patient["disease"], "status": "not_needed"})
             continue
 
@@ -574,6 +717,19 @@ def maybe_search_and_extend_profile(profile, patients, search_fn=None, audit_pat
                 candidate for candidate in result.get("candidates", [])
                 if _valid_search_candidate(candidate, profile.get("productType", "用药"))
             ]
+            if device:
+                record["queries"] = result.get("queries", [])
+                record["affectedCount"] = device_gaps[key]
+                record["incompleteCandidates"] = result.get("incompleteCandidates", [])
+                record["searchStatus"] = record["status"]
+                valid_candidates = list({c["drugName"]: c for c in valid_candidates}.values())
+                # Never append an extra drug to the entire plan for a subgroup's gap.
+                if device_gaps[key] != plan_counts[plan_id] or (valid_candidates and result.get("queries")):
+                    if valid_candidates:
+                        record["status"] = "review_candidates"
+                    record["reviewCandidates"] = valid_candidates
+                    audit.append(record)
+                    continue
             record["candidateCount"] = len(valid_candidates)
             if valid_candidates:
                 existing_names = {
@@ -603,15 +759,88 @@ def maybe_search_and_extend_profile(profile, patients, search_fn=None, audit_pat
     return updated_profile, audit
 
 
+def check_monthly_coverage(profile, patients, check_fixed, require_scenario=False, resolved=None):
+    """Collect every affected disease before search or workbook generation."""
+    problems = defaultdict(int)
+    covered = defaultdict(int)
+    for person in patients:
+        disease = person["disease"]
+        try:
+            plan = choose_disease_plan(profile, person)
+        except ValueError as exc:
+            problems[(disease, str(exc).removeprefix(f'{person["userid"]}的疾病{disease}'))] += 1
+            continue
+        covered[disease] += 1
+        if require_scenario:
+            try:
+                if not medication_scenario_audit(profile, plan, person, []):
+                    raise ValueError(f'{plan["id"]}缺少用药情景 medicationScenario')
+            except ValueError as exc:
+                problems[(disease, str(exc).removeprefix(str(person["userid"])))] += 1
+        if check_fixed:
+            try:
+                drugs = fixed_source_medications(profile, plan, person, resolved)
+            except ValueError as exc:
+                problems[(disease, str(exc).removeprefix(str(person["userid"])))] += 1
+                continue
+            for drug in drugs:
+                try:
+                    validated_medication(apply_regimen_variant(drug, 0), person)
+                except ValueError as exc:
+                    problems[(disease, str(exc).removeprefix(str(person["userid"])))] += 1
+    if problems:
+        detail = "；".join(f"{disease}（{count}人）：{issue}" for (disease, issue), count in problems.items())
+        action = ("系统演示：由AI回查公开资料，补齐配置和情景后重跑，无需用户提供临床确认材料"
+                  if require_scenario else "请按依据修正本批配置并重跑")
+        raise ValueError(f"全批{len(patients)}人，唯一匹配{sum(covered.values())}人。{detail}。{action}")
+    return dict(covered)
+
+
+def build_verified_pair(target, directory, payload):
+    scripts = Path(__file__).resolve().parent
+    assets = scripts.parent / "assets"
+    directory.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix="monthly-", dir=directory.resolve()))
+
+    def node(name, *args):
+        subprocess.run([os.environ.get("NODE_BINARY") or "node", scripts / name, "--payload", target, *args],
+                       check=True, stdout=subprocess.DEVNULL, env={**os.environ, "PYTHON_BINARY": sys.executable})
+
+    node("build_workbooks.mjs", "--reminder-template", assets / "medication-reminder-template.xlsx",
+         "--medication-template", assets / "medication-list-template.xlsx", "--output-dir", out)
+    qc = load_json(out / "qc.json")
+    files = [Path(qc["outputs"][key]).resolve(strict=True) for key in ("reminderOutputPath", "medicationOutputPath")]
+    if qc["status"] != "passed" or len(set(files)) != 2 or any(f.parent != out or f.suffix != ".xlsx" for f in files):
+        raise ValueError("本次未构建两份独立工作簿")
+    report = out / "verification.json"
+    node("verify_workbooks.mjs", "--reminder", files[0], "--medication", files[1], "--report", report)
+    result = load_json(report)
+    previews = [out / f"{book}-{part}.png" for book in ("reminder", "medication") for part in ("first", "middle", "last")]
+    if (result["status"] != "passed" or result["patientCount"] != len(payload["patients"])
+            or result["reminderRows"] != len(payload["patients"]) or result["medicationRows"] != len(payload["medicationItems"])
+            or not result["exactUseridOrderMatch"] or not result["medicationMappingMatch"]
+            or not all(f.is_file() and f.stat().st_size for f in previews)):
+        raise ValueError("本批工作簿、人数、药品映射或六张预览校验失败")
+    return {"outputs": qc["outputs"], "verification": str(report), "previews": list(map(str, previews))}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--patients", required=True)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--workbooks-dir", type=Path, help="生成后立即构建两表并独立验证")
     args = parser.parse_args()
     extracted = load_json(args.patients)
     profile = load_json(args.profile)
     patients = extracted["patients"]
+    target = Path(args.output).expanduser().resolve()
+    audit_path = target.with_name("search-audit.json")
+    inputs = {Path(p).expanduser().resolve() for p in (args.patients, args.profile)}
+    if target in inputs or audit_path in inputs or target == audit_path or target.suffix.lower() in {".xlsx", ".xlsm"}:
+        parser.error("请使用独立的 payload.json，不能覆盖输入、工作簿或检索记录")
+    if not patients:
+        parser.error("患者清单为空，无法生成工作簿")
     combined_medication_source = extracted.get("combinedMedicationSource", "generated")
     if combined_medication_source not in {"generated", "关联厂家用药"}:
         raise ValueError("联合用药来源无效")
@@ -620,8 +849,22 @@ def main():
             if not isinstance(patient.get("sourceCombinedMedication"), str):
                 raise ValueError(f'{patient["userid"]}缺少关联厂家用药原值，不能自动生成该字段')
 
-    audit_path = Path(args.output).expanduser().resolve().with_name("search-audit.json")
-
+    if (profile.get("productType") == "用药" and profile.get("simulation") is True
+            and profile.get("allowSimulation") is True and profile.get("allowMedicationSimulation") is True):
+        missing_sources = [] if profile.get("evidence") else ["产品"]
+        missing_sources.extend(plan.get("id", "疾病方案") for plan in profile.get("diseasePlans", [])
+                               if not plan.get("evidence"))
+        if missing_sources:
+            parser.error(f"系统演示：由AI检索公开资料并回填以下evidence：{'、'.join(missing_sources)}。"
+                         "分别记录适用范围与演示假设，无需用户提供临床确认材料")
+    device_demo = (profile.get("productType") == "器械" and args.workbooks_dir
+                   and profile.get("simulation") is True and profile.get("allowSimulation") is True
+                   and profile.get("allowMedicationSimulation") is True)
+    if device_demo:
+        gaps = device_draft_gaps(profile)
+        if gaps:
+            parser.error("器械待继续查证：" + "；".join(gaps)
+                         + "。由AI按researchTasks.deviceResearch逐病种检索正文、回填并重跑，不能据此判定药品不足。")
     validate_profile(profile)
     if profile.get("productType") not in {"用药", "器械"}:
         raise ValueError("产品类型仅支持用药或器械")
@@ -635,12 +878,38 @@ def main():
     if profile["productType"] == "用药" and profile.get("baseMedication", {}).get("drugName") != product_name:
         raise ValueError("用药产品必须作为baseMedication且名称完全一致")
 
+    combined_medication_source = effective_combined_medication_source(
+        combined_medication_source, patients, company_name, profile["productType"], product_name,
+    )
     fixed_source = combined_medication_source == "关联厂家用药"
+    resolved = resolve_monthly_regimens(profile, patients, fixed_source)
+    coverage = None
+    if profile["productType"] == "用药" or args.workbooks_dir:
+        if args.workbooks_dir and profile.get("allowSimulation") is not False:
+            if profile.get("allowMedicationSimulation") is not True or profile.get("simulation") is not True:
+                parser.error("情景配置须显式启用 simulation 和 allowMedicationSimulation，真实记录请使用原始处方流程")
+        coverage = check_monthly_coverage(
+            profile, patients, check_fixed=bool(args.workbooks_dir and fixed_source),
+            require_scenario=bool(args.workbooks_dir and profile.get("allowSimulation") is not False),
+            resolved=resolved,
+        )
     if fixed_source:
         search_audit = []
     else:
         profile, search_audit = maybe_search_and_extend_profile(profile, patients, audit_path=audit_path)
     validate_profile(profile)
+    if device_demo and not fixed_source:
+        gaps = defaultdict(int)
+        for person in patients:
+            plan = choose_disease_plan(profile, person)
+            gap = device_group_gap(profile, plan, person)
+            if gap:
+                gaps[(person["disease"], plan["id"], gap)] += 1
+        if gaps:
+            detail = "；".join(f"{disease}（{count}人，{plan_id}）：{issue}"
+                              for (disease, plan_id, issue), count in gaps.items())
+            parser.error(f"器械待继续查证：{detail}。由AI核对searchAudit及原文，按病种和人群补查并修正后重跑；"
+                         "禁用检索、网络失败或解析不完整不等于证据不足，不得凑数。")
 
     records, medication_items, reviewed_patients = [], [], []
     medication_plan_signatures = []
@@ -658,7 +927,7 @@ def main():
         raw_medications.extend(profile.get("directProductAdjuncts", []))
 
         disease_plan = choose_disease_plan(profile, patient)
-        minimum_combined, minimum_disease = disease_plan_minimums(disease_plan, profile["productType"])
+        minimum_combined, minimum_disease = disease_plan_minimums(disease_plan, profile)
         selected_groups = [] if fixed_source else safe_group_alternatives(disease_plan, patient)
         combination_key = (
             disease_plan["id"],
@@ -684,7 +953,7 @@ def main():
         disease_medication_names_by_userid[patient["userid"]] = [item["drugName"] for item in disease_medications]
         raw_medications.extend(disease_medications)
         if fixed_source:
-            raw_medications = fixed_source_medications(profile, disease_plan, patient)
+            raw_medications = fixed_source_medications(profile, disease_plan, patient, resolved)
             disease_medications = [item for item in raw_medications if item.get("role") == "diseaseTreatment"
                                    and item["drugName"] != product_name]
             disease_medication_names_by_userid[patient["userid"]] = [item["drugName"] for item in disease_medications]
@@ -723,6 +992,8 @@ def main():
 
         medication_audit = medication_scenario_audit(profile, disease_plan, patient, names)
         if medication_audit:
+            if fixed_source and profile["productType"] == "用药" and names == [product_name]:
+                medication_audit["regimen"] = {key: medications[0][key] for key in REGIMEN_FIELDS}
             medication_simulation_audit.append(medication_audit)
         surgery_name, surgery_audit = resolve_surgery(profile, patient)
         if surgery_audit:
@@ -814,8 +1085,18 @@ def main():
                 ).get,
             ),
             "evidence": profile["evidence"],
-            "minimumCombinedMedicationCount": MIN_COMBINED_MEDICATION_COUNT,
-            "minimumDiseaseMedicationCount": 3 if profile["productType"] == "器械" else MIN_DISEASE_MEDICATION_COUNT,
+            "medicationResearchByPlan": {
+                plan["id"]: plan["evidence"] for plan in profile["diseasePlans"]
+                if plan.get("medicationScenario") and profile["productType"] == "用药"
+            },
+            **({
+                "allowSimulation": profile.get("allowSimulation") is not False,
+                "minimumCombinedMedicationCount": device_medication_minimum(profile),
+                "minimumDiseaseMedicationCount": device_medication_minimum(profile),
+            } if profile["productType"] == "器械" else {
+                "minimumCombinedMedicationCount": MIN_COMBINED_MEDICATION_COUNT,
+                "minimumDiseaseMedicationCount": MIN_DISEASE_MEDICATION_COUNT,
+            }),
             "minimumCombinedMedicationCountByUserid": minimum_combined_by_userid,
             "minimumDiseaseMedicationCountByUserid": minimum_disease_by_userid,
             "medicationCountRationaleByUserid": medication_count_rationale_by_userid,
@@ -830,11 +1111,15 @@ def main():
         "records": records,
         "medicationItems": medication_items,
     }
-    target = Path(args.output).expanduser().resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
     distribution = {str(count): sum(len(record["combinedMedication"]) == count for record in records) for count in sorted(set(map(lambda r: len(r["combinedMedication"]), records)))}
-    print(json.dumps({"patientCount": len(patients), "medicationRows": len(medication_items), "medicationCountDistribution": distribution}, ensure_ascii=False))
+    summary = {"patientCount": len(patients), "medicationRows": len(medication_items), "medicationCountDistribution": distribution}
+    if coverage is not None:
+        summary["matchedByDisease"] = coverage
+    if args.workbooks_dir:
+        summary.update(build_verified_pair(target, args.workbooks_dir.expanduser(), output))
+    print(json.dumps(summary, ensure_ascii=False))
 
 
 if __name__ == "__main__":
